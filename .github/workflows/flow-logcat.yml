@@ -1,0 +1,150 @@
+name: flow-logcat
+on:
+  workflow_dispatch:
+    inputs:
+      email: { description: 'altare email', required: false, default: 'probe1796796366@tiffanytang.icu' }
+      pass:  { description: 'altare password', required: false, default: 'Probe2026!x' }
+      hook:  { description: 'webhook token', required: false, default: 'ea78a5e6-8bec-4b44-9f81-b5343332bc05' }
+jobs:
+  emu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - name: cache-sdk
+        uses: actions/cache@v4
+        with:
+          path: ~/android-sdk
+          key: sdk-v3-${{ runner.os }}
+
+      - name: cache-avd
+        uses: actions/cache@v4
+        with:
+          path: ~/.android
+          key: avd-v3-${{ runner.os }}
+
+      - name: cache-chrome
+        uses: actions/cache@v4
+        with:
+          path: /tmp/chromeprofile
+          key: chrome-v3-${{ runner.os }}
+
+      - run: sudo chmod 666 /dev/kvm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - name: sdk
+        run: |
+          set +e
+          export ANDROID_HOME=$HOME/android-sdk
+          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> $GITHUB_PATH
+          echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
+          echo "$ANDROID_HOME/emulator" >> $GITHUB_PATH
+          if [ -x "$ANDROID_HOME/platform-tools/adb" ] && [ -x "$ANDROID_HOME/emulator/emulator" ]; then
+            echo "SDK_CACHED"; exit 0
+          fi
+          set -e
+          cd $HOME
+          wget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -O cmd.zip
+          unzip -q cmd.zip -d sdk-tmp
+          mkdir -p $HOME/android-sdk/cmdline-tools
+          mv sdk-tmp/cmdline-tools $HOME/android-sdk/cmdline-tools/latest
+          export ANDROID_HOME=$HOME/android-sdk
+          export PATH=$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH
+          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> $GITHUB_PATH
+          echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
+          echo "$ANDROID_HOME/emulator" >> $GITHUB_PATH
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platform-tools" "emulator" "system-images;android-33;google_apis;x86_64" "platforms;android-33" > /dev/null 2>&1
+      - name: avd
+        run: |
+          export ANDROID_HOME=$HOME/android-sdk
+          if [ -f "$HOME/.android/avd/test.avd/config.ini" ]; then
+            echo "AVD_CACHED"; exit 0
+          fi
+          mkdir -p $HOME/.android/avd/test.avd
+          printf 'avd.ini.encoding=UTF-8\npath=%s/.android/avd/test.avd\npath.rel=avd/test.avd\ntarget=android-33\n' "$HOME" > $HOME/.android/avd/test.ini
+          printf 'AvdId=test\navd.ini.displayname=test\navd.ini.encoding=UTF-8\nabi.type=x86_64\nhw.cpu.arch=x86_64\nhw.cpu.ncore=4\nhw.ramSize=3072\nhw.lcd.width=720\nhw.lcd.height=1280\nhw.lcd.density=320\nhw.gpu.enabled=yes\nhw.gpu.mode=swiftshader_indirect\nhw.keyboard=yes\nhw.mainKeys=no\ndisk.dataPartition.size=4096M\nimage.sysdir.1=system-images/android-33/google_apis/x86_64/\ntag.id=google_apis\ntag.display=Google APIs\n' > $HOME/.android/avd/test.avd/config.ini
+      - name: emulator
+        run: |
+          set +e
+          export ANDROID_HOME=$HOME/android-sdk
+          export PATH=$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH
+          nohup emulator -avd test -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -accel on -memory 3072 -no-snapshot-load > /tmp/emu.log 2>&1 &
+          sleep 15
+          adb start-server && adb wait-for-device
+          for i in $(seq 1 90); do
+            [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && { echo BOOT_OK; break; }
+            sleep 5
+          done
+          adb install -r altare-verify.apk 2>&1 | tail -1
+          echo "=== Chrome profile 还原 ==="
+          if [ -d /tmp/chromeprofile ] && [ -n "$(ls -A /tmp/chromeprofile 2>/dev/null)" ]; then
+            adb shell mkdir -p /data/local/tmp/cp 2>/dev/null
+            adb push /tmp/chromeprofile/. /data/local/tmp/cp/ 2>&1 | tail -1
+            adb shell "cp -r /data/local/tmp/cp/. /data/data/com.android.chrome/app_chrome/Default/ 2>/dev/null; chown -R $(adb shell stat -c %u /data/data/com.android.chrome 2>/dev/null || echo 10123) /data/data/com.android.chrome/app_chrome/Default/ 2>/dev/null" 2>/dev/null
+            echo "CHROME_RESTORED"
+          fi
+      - name: automate
+        run: |
+          set +e
+          export ANDROID_HOME=$HOME/android-sdk
+          export PATH=$ANDROID_HOME/platform-tools:$PATH
+          mkdir -p /tmp/out
+          echo "=== 清日志 ==="
+          adb logcat -c 2>/dev/null
+          adb shell monkey -p gg.altare.verify -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+          sleep 12
+          echo "=== 点 Sign in ==="
+          adb shell input tap 360 630
+          sleep 25
+          echo "=== 抓日志 ==="
+          adb logcat -d > /tmp/out/full_logcat.txt 2>/dev/null
+          wc -l /tmp/out/full_logcat.txt
+          echo "=== Altare 相关 ==="
+          grep -iE 'altare|phone|register|challenge|prove|attest|binding|keystore' /tmp/out/full_logcat.txt | tail -40
+          echo "=== 网络错误 ==="
+          grep -iE 'exception|error|failed|refused|timeout|SSL|403|404|500' /tmp/out/full_logcat.txt | tail -20
+          echo "=== 应用状态 ==="
+          adb shell dumpsys package gg.altare.verify 2>/dev/null | grep -E 'versionName|firstInstall' | head -2
+
+      - name: app-check
+        if: always()
+        run: |
+          set +e
+          export ANDROID_HOME=$HOME/android-sdk
+          export PATH=$ANDROID_HOME/platform-tools:$PATH
+          echo "=== 切回 App ==="
+          adb shell monkey -p gg.altare.verify -c android.intent.category.LAUNCHER 1 2>&1 | tail -2
+          sleep 12
+          adb shell uiautomator dump /sdcard/app.xml 2>&1 | tail -1
+          adb pull /sdcard/app.xml /tmp/out/app.xml 2>&1 | tail -1
+          python3 -c "import re;s=open('/tmp/out/app.xml',encoding='utf-8').read();ts=[];[ts.append(m.group(1).strip()) for m in re.finditer(r'text=.([^\"]+).',s) if m.group(1).strip() and m.group(1).strip() not in ts];print('APP_TEXT:', ' | '.join(ts[:15]))"
+          adb exec-out screencap -p > /tmp/out/app_after.png 2>/dev/null
+          ls -lh /tmp/out/app_after.png
+          adb shell dumpsys activity activities | grep mResumedActivity | head -1
+
+      - name: save-state
+        if: always()
+        run: |
+          set +e
+          export ANDROID_HOME=$HOME/android-sdk
+          export PATH=$ANDROID_HOME/platform-tools:$PATH
+          echo "=== 保存 Chrome profile ==="
+          rm -rf /tmp/chromeprofile && mkdir -p /tmp/chromeprofile
+          adb shell "cp -r /data/data/com.android.chrome/app_chrome/Default/. /data/local/tmp/cpbak/ 2>/dev/null" 2>/dev/null
+          adb pull /data/local/tmp/cpbak/. /tmp/chromeprofile/ 2>&1 | tail -1
+          du -sh /tmp/chromeprofile 2>/dev/null
+          echo "=== 保存模拟器快照 ==="
+          adb emu avd snapshot save quickboot 2>&1 | tail -2
+
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: f5-${{ github.run_number }}
+          path: /tmp/out/
+          retention-days: 3
