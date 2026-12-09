@@ -1,0 +1,85 @@
+name: android-flow2
+on:
+  workflow_dispatch:
+jobs:
+  emu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo chmod 666 /dev/kvm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - name: sdk
+        run: |
+          set -e
+          cd $HOME
+          wget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -O cmd.zip
+          unzip -q cmd.zip -d sdk-tmp
+          mkdir -p $HOME/android-sdk/cmdline-tools
+          mv sdk-tmp/cmdline-tools $HOME/android-sdk/cmdline-tools/latest
+          export ANDROID_HOME=$HOME/android-sdk
+          export PATH=$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH
+          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> $GITHUB_PATH
+          echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
+          echo "$ANDROID_HOME/emulator" >> $GITHUB_PATH
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platform-tools" "emulator" "system-images;android-33;google_apis;x86_64" "platforms;android-33" > /dev/null 2>&1
+      - name: avd
+        run: |
+          export ANDROID_HOME=$HOME/android-sdk
+          mkdir -p $HOME/.android/avd/test.avd
+          printf 'avd.ini.encoding=UTF-8\npath=%s/.android/avd/test.avd\npath.rel=avd/test.avd\ntarget=android-33\n' "$HOME" > $HOME/.android/avd/test.ini
+          printf 'AvdId=test\navd.ini.displayname=test\navd.ini.encoding=UTF-8\nabi.type=x86_64\nhw.cpu.arch=x86_64\nhw.cpu.ncore=4\nhw.ramSize=3072\nhw.lcd.width=720\nhw.lcd.height=1280\nhw.lcd.density=320\nhw.gpu.enabled=yes\nhw.gpu.mode=swiftshader_indirect\nhw.keyboard=yes\nhw.mainKeys=no\ndisk.dataPartition.size=4096M\nimage.sysdir.1=system-images/android-33/google_apis/x86_64/\ntag.id=google_apis\ntag.display=Google APIs\n' > $HOME/.android/avd/test.avd/config.ini
+      - name: emulator
+        run: |
+          set +e
+          export ANDROID_HOME=$HOME/android-sdk
+          export PATH=$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH
+          nohup emulator -avd test -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -accel on -memory 3072 > /tmp/emu.log 2>&1 &
+          sleep 15
+          adb start-server && adb wait-for-device
+          for i in $(seq 1 90); do
+            B=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+            [ "$B" = "1" ] && { echo "BOOT_OK"; break; }
+            sleep 5
+          done
+      - name: install
+        run: |
+          export ANDROID_HOME=$HOME/android-sdk
+          export PATH=$ANDROID_HOME/platform-tools:$PATH
+          adb install -r altare-verify.apk 2>&1 | tail -2
+      - name: automate
+        env:
+          HELPER: IyEvYmluL2Jhc2gKQURCPSIkQU5EUk9JRF9IT01FL3BsYXRmb3JtLXRvb2xzL2FkYiIKT1VUPS90bXAvb3V0Cm1rZGlyIC1wICRPVVQKCiMg5Y+q54K5IGNsaWNrYWJsZT10cnVlIOeahOaWh+acrOiKgueCuQp0YXBfY2xpY2soKSB7CiAgbG9jYWwgdGFyZ2V0PSIkMSIKICAkQURCIHNoZWxsIHVpYXV0b21hdG9yIGR1bXAgL3NkY2FyZC9kLnhtbCA+L2Rldi9udWxsIDI+JjEKICAkQURCIHB1bGwgL3NkY2FyZC9kLnhtbCAkT1VUL3RtcC54bWwgPi9kZXYvbnVsbCAyPiYxCiAgbG9jYWwgQj0kKHB5dGhvbjMgLWMgIgppbXBvcnQgcmUsc3lzCnRyeTogcz1vcGVuKCckT1VUL3RtcC54bWwnLGVuY29kaW5nPSd1dGYtOCcpLnJlYWQoKQpleGNlcHQ6IHN5cy5leGl0KCkKIyDmib4gY2xpY2thYmxlPXRydWUg5LiU5YyF5ZCr55uu5qCH5paH5pys55qE6IqC54K5CmZvciBtIGluIHJlLmZpbmRpdGVyKHInPG5vZGVbXj5dKj4nLCBzKToKICAgIHRhZz1tLmdyb3VwKDApCiAgICBpZiAnY2xpY2thYmxlPVwidHJ1ZVwiJyBub3QgaW4gdGFnOiBjb250aW51ZQogICAgdHg9cmUuc2VhcmNoKHIndGV4dD1cIihbXlwiXSopXCInLCB0YWcpCiAgICBjZD1yZS5zZWFyY2gocidjb250ZW50LWRlc2M9XCIoW15cIl0qKVwiJywgdGFnKQogICAgbGFiZWw9KHR4Lmdyb3VwKDEpIGlmIHR4IGVsc2UgJycpKyhjZC5ncm91cCgxKSBpZiBjZCBlbHNlICcnKQogICAgaWYgJyR0YXJnZXQnIG5vdCBpbiBsYWJlbDogY29udGludWUKICAgIGI9cmUuc2VhcmNoKHInYm91bmRzPVwiXFsoXGQrKSwoXGQrKVxdXFsoXGQrKSwoXGQrKVxdXCInLCB0YWcpCiAgICBpZiBiOgogICAgICAgIHg9KGludChiLmdyb3VwKDEpKStpbnQoYi5ncm91cCgzKSkpLy8yCiAgICAgICAgeT0oaW50KGIuZ3JvdXAoMikpK2ludChiLmdyb3VwKDQpKSkvLzIKICAgICAgICBwcmludChmJ3t4fSB7eX0nKTsgYnJlYWsKIiAyPi9kZXYvbnVsbCkKICBpZiBbIC1uICIkQiIgXTsgdGhlbgogICAgJEFEQiBzaGVsbCBpbnB1dCB0YXAgJEIKICAgIGVjaG8gIlRBUF9DTElDSyAnJHRhcmdldCcgQCAkQiIKICAgIHJldHVybiAwCiAgZmkKICBlY2hvICJOT1RfRk9VTkRfQ0xJQ0sgJyR0YXJnZXQnIgogIHJldHVybiAxCn0KCiMg5YiX5Ye65omA5pyJIGNsaWNrYWJsZSDoioLngrkKbGlzdF9jbGljaygpIHsKICAkQURCIHNoZWxsIHVpYXV0b21hdG9yIGR1bXAgL3NkY2FyZC9kLnhtbCA+L2Rldi9udWxsIDI+JjEKICAkQURCIHB1bGwgL3NkY2FyZC9kLnhtbCAkT1VUL3RtcC54bWwgPi9kZXYvbnVsbCAyPiYxCiAgcHl0aG9uMyAtYyAiCmltcG9ydCByZQp0cnk6IHM9b3BlbignJE9VVC90bXAueG1sJyxlbmNvZGluZz0ndXRmLTgnKS5yZWFkKCkKZXhjZXB0OiBleGl0KCkKZm9yIG0gaW4gcmUuZmluZGl0ZXIocic8bm9kZVtePl0qPicsIHMpOgogICAgdGFnPW0uZ3JvdXAoMCkKICAgIGlmICdjbGlja2FibGU9XCJ0cnVlXCInIG5vdCBpbiB0YWc6IGNvbnRpbnVlCiAgICB0eD1yZS5zZWFyY2gocid0ZXh0PVwiKFteXCJdKilcIicsIHRhZykKICAgIGNkPXJlLnNlYXJjaChyJ2NvbnRlbnQtZGVzYz1cIihbXlwiXSopXCInLCB0YWcpCiAgICBiPXJlLnNlYXJjaChyJ2JvdW5kcz1cIlxbKFxkKyksKFxkKylcXVxbKFxkKyksKFxkKylcXVwiJywgdGFnKQogICAgY2w9cmUuc2VhcmNoKHInY2xhc3M9XCIoW15cIl0qKVwiJywgdGFnKQogICAgbGFiZWw9KHR4Lmdyb3VwKDEpIGlmIHR4IGVsc2UgJycpIG9yIChjZC5ncm91cCgxKSBpZiBjZCBlbHNlICcnKQogICAgaWYgYjogcHJpbnQoZidDTElDS1t7bGFiZWxbOjMwXX1dIHtjbC5ncm91cCgxKSBpZiBjbCBlbHNlIFwiXCJ9IEBbeyhpbnQoYi5ncm91cCgxKSkraW50KGIuZ3JvdXAoMykpKS8vMn0seyhpbnQoYi5ncm91cCgyKSkraW50KGIuZ3JvdXAoNCkpKS8vMn1dJykKIgp9CgpmaWxsX2J5X2lkeCgpIHsKICBsb2NhbCBpZHg9IiQxIiB0ZXh0PSIkMiIKICAkQURCIHNoZWxsIHVpYXV0b21hdG9yIGR1bXAgL3NkY2FyZC9kLnhtbCA+L2Rldi9udWxsIDI+JjEKICAkQURCIHB1bGwgL3NkY2FyZC9kLnhtbCAkT1VUL3RtcC54bWwgPi9kZXYvbnVsbCAyPiYxCiAgbG9jYWwgQj0kKHB5dGhvbjMgLWMgIgppbXBvcnQgcmUKdHJ5OiBzPW9wZW4oJyRPVVQvdG1wLnhtbCcsZW5jb2Rpbmc9J3V0Zi04JykucmVhZCgpCmV4Y2VwdDogZXhpdCgpCmlucz1saXN0KHJlLmZpbmRpdGVyKHInY2xhc3M9XCJhbmRyb2lkLndpZGdldC5FZGl0VGV4dFwiW14+XSpib3VuZHM9XCJcWyhcZCspLChcZCspXF1cWyhcZCspLChcZCspXF1cIicsIHMpKQppZiBsZW4oaW5zKT4kaWR4OgogICAgbT1pbnNbJGlkeF0KICAgIHByaW50KGYneyhpbnQobS5ncm91cCgxKSkraW50KG0uZ3JvdXAoMykpKS8vMn0geyhpbnQobS5ncm91cCgyKSkraW50KG0uZ3JvdXAoNCkpKS8vMn0nKQoiIDI+L2Rldi9udWxsKQogIGlmIFsgLW4gIiRCIiBdOyB0aGVuCiAgICAkQURCIHNoZWxsIGlucHV0IHRhcCAkQjsgc2xlZXAgMQogICAgJEFEQiBzaGVsbCBpbnB1dCB0ZXh0ICIkdGV4dCIKICAgIGVjaG8gIkZJTExbJGlkeF0gQCRCID0gJHRleHQiCiAgICByZXR1cm4gMAogIGZpCiAgZWNobyAiTk9fRURJVFskaWR4XSIKICByZXR1cm4gMQp9CgpzbmFwKCkgewogIGxvY2FsIG49IiQxIgogICRBREIgZXhlYy1vdXQgc2NyZWVuY2FwIC1wID4gJE9VVC8kbi5wbmcgMj4vZGV2L251bGwKICAkQURCIHNoZWxsIHVpYXV0b21hdG9yIGR1bXAgL3NkY2FyZC9kLnhtbCA+L2Rldi9udWxsIDI+JjEKICAkQURCIHB1bGwgL3NkY2FyZC9kLnhtbCAkT1VULyRuLnhtbCA+L2Rldi9udWxsIDI+JjEKICBlY2hvICItLS0gU05BUCAkbiAtLS0iCiAgcHl0aG9uMyAtYyAiCmltcG9ydCByZQp0cnk6CiAgICBzPW9wZW4oJyRPVVQvJG4ueG1sJyxlbmNvZGluZz0ndXRmLTgnKS5yZWFkKCkKICAgIHRzPVtdCiAgICBmb3IgbSBpbiByZS5maW5kaXRlcihyJ3RleHQ9XCIoW15cIl0rKVwiJywgcyk6CiAgICAgICAgdD1tLmdyb3VwKDEpLnN0cmlwKCkKICAgICAgICBpZiB0IGFuZCB0IG5vdCBpbiB0czogdHMuYXBwZW5kKHQpCiAgICBwcmludCgnVEVYVFM6JywgJyB8ICcuam9pbih0c1s6MThdKSkKZXhjZXB0IEV4Y2VwdGlvbiBhcyBlOiBwcmludCgnRVJSJyxlKQoiCn0K
+        run: |
+          set +e
+          export ANDROID_HOME=$HOME/android-sdk
+          export PATH=$ANDROID_HOME/platform-tools:$PATH
+          echo "$HELPER" | base64 -d > /tmp/h.sh && source /tmp/h.sh
+          echo "=== 启动 App ==="
+          adb shell monkey -p gg.altare.verify -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+          sleep 10
+          snap "01_home"
+          echo "=== 列出可点击节点 ==="
+          list_click
+          echo "=== 点击 Sign in to Altare ==="
+          tap_click "Sign in to Altare"
+          sleep 20
+          snap "02_after_click"
+          echo "=== Activity ==="
+          adb shell dumpsys activity activities | grep -E "mResumedActivity" | head -2
+          sleep 10
+          snap "03_loaded"
+          echo "=== 可点节点 ==="
+          list_click
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: f2-${{ github.run_number }}
+          path: /tmp/out/
+          retention-days: 3
