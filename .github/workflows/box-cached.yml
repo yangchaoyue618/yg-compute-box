@@ -1,0 +1,98 @@
+name: box-cached
+on:
+  workflow_dispatch:
+    inputs:
+      cmd:
+        description: 'command'
+        required: false
+        default: 'echo hello'
+      hold:
+        description: 'hold seconds'
+        required: false
+        default: '600'
+      script:
+        description: 'custom script (base64)'
+        required: false
+        default: ''
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      # 1. 缓存 apt 包
+      - name: cache-apt
+        uses: actions/cache@v4
+        with:
+          path: /tmp/debs
+          key: debs-v3-${{ runner.os }}
+
+      # 2. 缓存 npm
+      - name: cache-npm
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-v1-${{ runner.os }}
+
+      # 3. 缓存 playwright
+      - name: cache-pw
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-v1-${{ runner.os }}
+
+      # 4. 快速装软件（命中缓存则秒装）
+      - name: setup
+        run: |
+          set +e
+          mkdir -p /tmp/debs
+          if [ -f /tmp/debs/.done ]; then
+            echo "=== CACHE HIT ==="
+            sudo dpkg -i /tmp/debs/*.deb 2>/dev/null
+          else
+            echo "=== CACHE MISS (首次约60秒) ==="
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --download-only \
+              xdotool x11-utils imagemagick fonts-wqy-zenhei fonts-noto-cjk 2>&1 | tail -1
+            sudo cp /var/cache/apt/archives/*.deb /tmp/debs/ 2>/dev/null
+            sudo dpkg -i /tmp/debs/*.deb 2>/dev/null
+            touch /tmp/debs/.done
+          fi
+          echo "=== 已装 ==="
+          for t in xdotool import convert Xvfb google-chrome node python3; do
+            p=$(command -v $t); echo "$t: ${p:-NO}"
+          done
+
+      # 5. 跑任务
+      - name: boot
+        run: |
+          set +e
+          echo "=== BOX START $(date -u) ==="
+          uname -a; nproc; free -h | head -2; df -h / | tail -1
+          curl -s -m 10 https://ipinfo.io/json | head -6
+
+          # 自定义脚本
+          if [ -n "${{ github.event.inputs.script }}" ]; then
+            echo "${{ github.event.inputs.script }}" | base64 -d > /tmp/user.sh
+            echo "=== USER SCRIPT ==="
+            bash /tmp/user.sh
+          fi
+
+          echo "=== RUN CMD ==="
+          ${{ github.event.inputs.cmd }}
+
+          echo "=== HOLD ${{ github.event.inputs.hold }}s ==="
+          sleep ${{ github.event.inputs.hold }}
+          echo "=== BOX END $(date -u) ==="
+
+      # 6. 上传产物（如果有）
+      - name: artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: output-${{ github.run_number }}
+          path: |
+            /tmp/*.png
+            /tmp/*.log
+            /tmp/out/**
+          if-no-files-found: ignore
+          retention-days: 3
