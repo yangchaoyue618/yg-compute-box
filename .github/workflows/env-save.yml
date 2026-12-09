@@ -1,0 +1,35 @@
+name: env-save
+on:
+  workflow_dispatch:
+jobs:
+  save:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: install
+        run: |
+          set +e
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xdotool imagemagick fonts-wqy-zenhei fonts-noto-cjk x11-utils 2>&1 | tail -1
+          mkdir -p /tmp/envbak
+          # 打包所有已装的文件
+          for t in xdotool import convert Xvfb; do
+            p=$(command -v $t)
+            [ -n "$p" ] && cp "$p" /tmp/envbak/ 2>/dev/null
+            # 也打包依赖库
+            ldd "$p" 2>/dev/null | grep -oE '/[^ ]+\.so[^ ]*' | while read lib; do
+              mkdir -p /tmp/envbak/libs
+              cp "$lib" /tmp/envbak/libs/ 2>/dev/null
+            done
+          done
+          # 字体
+          mkdir -p /tmp/envbak/fonts
+          cp /usr/share/fonts/truetype/wqy/*.ttc /tmp/envbak/fonts/ 2>/dev/null
+          ls -la /tmp/envbak/ | head -10
+          du -sh /tmp/envbak
+      - name: save-env
+        uses: actions/upload-artifact@v4
+        with:
+          name: env-bundle
+          path: /tmp/envbak
+          retention-days: 90
