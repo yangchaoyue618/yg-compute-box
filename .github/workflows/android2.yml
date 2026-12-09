@@ -1,0 +1,103 @@
+name: android2
+on:
+  workflow_dispatch:
+    inputs:
+      hold:
+        description: 'hold seconds'
+        required: false
+        default: '3600'
+jobs:
+  emu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: kvm
+        run: |
+          ls -la /dev/kvm
+          sudo chmod 666 /dev/kvm
+
+      - name: setup-java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: sdk
+        run: |
+          set -e
+          cd $HOME
+          wget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -O cmd.zip
+          unzip -q cmd.zip -d sdk-tmp
+          mkdir -p $HOME/android-sdk/cmdline-tools
+          mv sdk-tmp/cmdline-tools $HOME/android-sdk/cmdline-tools/latest
+          export ANDROID_HOME=$HOME/android-sdk
+          export PATH=$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH
+          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> $GITHUB_ENV
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> $GITHUB_PATH
+          echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
+          echo "$ANDROID_HOME/emulator" >> $GITHUB_PATH
+          echo "=== 版本 ==="
+          sdkmanager --version
+          echo "=== 许可 ==="
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          echo "=== 安装 ==="
+          sdkmanager "platform-tools" "emulator" "system-images;android-33;google_apis;x86_64" "platforms;android-33"
+          echo "=== 已装 ==="
+          ls $ANDROID_HOME/system-images/android-33/google_apis/x86_64/ 2>/dev/null | head -5
+
+      - name: avd
+        run: |
+          set -e
+          echo "=== 创建 AVD ==="
+          echo "no" | avdmanager create avd -n test -k "system-images;android-33;google_apis;x86_64" --force
+          echo "=== 验证 ==="
+          ls -la $HOME/.android/avd/ 2>/dev/null
+          cat $HOME/.android/avd/test.avd/config.ini 2>/dev/null | head -5
+
+      - name: emulator
+        run: |
+          set +e
+          echo "=== 启动 ==="
+          nohup emulator -avd test -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -accel on -memory 2048 > /tmp/emu.log 2>&1 &
+          sleep 10
+          adb start-server
+          adb wait-for-device
+          echo "=== 等待 boot ==="
+          for i in $(seq 1 90); do
+            B=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+            echo "[$i] boot=$B"
+            [ "$B" = "1" ] && break
+            sleep 5
+          done
+          echo "=== 状态 ==="
+          adb devices -l
+          adb shell getprop ro.build.version.release
+          echo "=== emu log tail ==="
+          tail -15 /tmp/emu.log
+
+      - name: apk
+        run: |
+          set +e
+          curl -sL -o /tmp/altare.apk "https://console.altare.gg/downloads/altare-verify.apk"
+          ls -lh /tmp/altare.apk
+          adb install -r /tmp/altare.apk 2>&1 | tail -3
+          adb shell pm list packages | grep -i altare
+
+      - name: launch
+        run: |
+          set +e
+          PKG=$(adb shell pm list packages | grep -i altare | head -1 | sed 's/package://' | tr -d '\r')
+          echo "PKG=$PKG"
+          [ -z "$PKG" ] && { echo "NO_PKG"; exit 0; }
+          adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 2>&1 | tail -2
+          sleep 10
+          adb shell dumpsys activity activities | grep -E "mResumedActivity" | head -1
+          adb exec-out screencap -p > /tmp/screen.png
+          ls -lh /tmp/screen.png
+          echo "=== UIAUTOMATOR ==="
+          adb shell uiautomator dump /sdcard/ui.xml 2>&1 | tail -2
+          adb shell cat /sdcard/ui.xml 2>/dev/null | head -c 800
+
+      - name: hold
+        run: sleep ${{ github.event.inputs.hold }}
