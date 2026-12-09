@@ -1,0 +1,38 @@
+name: shot
+on:
+  workflow_dispatch:
+jobs:
+  s:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: run
+        run: |
+          set +e
+          sudo apt-get install -y -qq xdotool imagemagick fonts-wqy-zenhei >/dev/null 2>&1
+          Xvfb :99 -screen 0 1280x900x24 >/dev/null 2>&1 &
+          sleep 3
+          export DISPLAY=:99
+          google-chrome --no-sandbox --disable-dev-shm-usage --disable-gpu \
+            --remote-debugging-port=9222 --user-data-dir=/tmp/pd \
+            --window-size=1280,900 --window-position=0,0 \
+            https://www.baidu.com > /tmp/c.log 2>&1 &
+          sleep 12
+          echo "=== CDP CHECK ==="
+          curl -s -m 5 http://127.0.0.1:9222/json/version 2>&1 | head -c 250
+          echo
+          echo "=== TAB LIST ==="
+          curl -s -m 5 http://127.0.0.1:9222/json/list 2>&1 | head -c 300
+          echo
+          import -window root /tmp/s1.png 2>/dev/null
+          echo "S1=$(ls -la /tmp/s1.png 2>/dev/null | awk '{print $5}')"
+          # 再访问 deno
+          curl -s -m 8 "http://127.0.0.1:9222/json/new?https://console.deno.com/login" >/dev/null 2>&1
+          sleep 16
+          import -window root /tmp/s2.png 2>/dev/null
+          echo "S2=$(ls -la /tmp/s2.png 2>/dev/null | awk '{print $5}')"
+          echo "=== IP ==="
+          curl -s -m 8 https://ipinfo.io/json | head -8
+          echo "=== B64 ==="
+          echo "IMG1:"; base64 -w0 /tmp/s1.png 2>/dev/null
+          echo "IMG2:"; base64 -w0 /tmp/s2.png 2>/dev/null
