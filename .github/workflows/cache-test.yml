@@ -1,0 +1,33 @@
+name: cache-test
+on:
+  workflow_dispatch:
+jobs:
+  c:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: cache-apt
+        uses: actions/cache@v4
+        with:
+          path: /tmp/debs
+          key: debs-v1
+      - name: install-fast
+        run: |
+          set +e
+          mkdir -p /tmp/debs
+          if [ -f /tmp/debs/.done ]; then
+            echo "CACHE HIT - 直接dpkg安装"
+            sudo dpkg -i /tmp/debs/*.deb 2>/dev/null
+          else
+            echo "CACHE MISS - 下载deb"
+            cd /tmp/debs
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --download-only xdotool imagemagick fonts-wqy-zenhei 2>&1 | tail -2
+            sudo cp /var/cache/apt/archives/*.deb /tmp/debs/ 2>/dev/null
+            sudo dpkg -i /tmp/debs/*.deb 2>/dev/null
+            touch /tmp/debs/.done
+          fi
+          echo "=== 验证 ==="
+          for t in xdotool import convert google-chrome; do p=$(command -v $t); echo "$t: ${p:-NO}"; done
+          echo "=== 计时完成 ==="
+          date +%s
