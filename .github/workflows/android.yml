@@ -1,0 +1,102 @@
+name: android
+on:
+  workflow_dispatch:
+    inputs:
+      hold:
+        description: 'hold seconds'
+        required: false
+        default: '3600'
+jobs:
+  emu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: kvm
+        run: |
+          ls -la /dev/kvm
+          sudo chmod 666 /dev/kvm
+          echo "KVM ready"
+
+      - name: setup-java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: setup-android
+        run: |
+          set +e
+          echo "=== 安装 Android SDK ==="
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq wget unzip
+          cd /opt
+          sudo wget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -O cmdline.zip
+          sudo unzip -q cmdline.zip -d android-sdk
+          sudo mkdir -p android-sdk/cmdline-tools/latest
+          sudo mv android-sdk/cmdline-tools/* android-sdk/cmdline-tools/latest/ 2>/dev/null
+          export ANDROID_HOME=/opt/android-sdk
+          export PATH=$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH
+          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> $GITHUB_PATH
+          echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
+          echo "$ANDROID_HOME/emulator" >> $GITHUB_PATH
+          echo "=== 接受许可 ==="
+          yes | sdkmanager --licenses > /dev/null 2>&1
+          echo "=== 安装组件 ==="
+          sdkmanager "platform-tools" "emulator" "system-images;android-33;google_apis;x86_64" 2>&1 | tail -3
+
+      - name: create-avd
+        run: |
+          set +e
+          echo "=== 创建 AVD ==="
+          echo "no" | avdmanager create avd -n test -k "system-images;android-33;google_apis;x86_64" -d pixel_5 --force 2>&1 | tail -3
+          ls -la ~/.android/avd/ 2>/dev/null
+
+      - name: start-emulator
+        run: |
+          set +e
+          echo "=== 启动模拟器 ==="
+          nohup emulator -avd test -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -accel on > /tmp/emu.log 2>&1 &
+          echo "=== 等待启动 ==="
+          adb wait-for-device
+          for i in $(seq 1 60); do
+            BOOT=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+            echo "try $i boot=$BOOT"
+            [ "$BOOT" = "1" ] && break
+            sleep 5
+          done
+          echo "=== 设备列表 ==="
+          adb devices -l
+          adb shell getprop ro.build.version.release
+          adb shell wm size
+
+      - name: install-apk
+        run: |
+          set +e
+          echo "=== 下载 APK ==="
+          curl -sL -o /tmp/altare.apk "https://console.altare.gg/downloads/altare-verify.apk"
+          ls -lh /tmp/altare.apk
+          echo "=== 安装 ==="
+          adb install -r /tmp/altare.apk 2>&1 | tail -5
+          echo "=== 包列表 ==="
+          adb shell pm list packages | grep -i altare
+
+      - name: launch
+        run: |
+          set +e
+          echo "=== 启动 App ==="
+          PKG=$(adb shell pm list packages | grep -i altare | head -1 | sed 's/package://' | tr -d '\r')
+          echo "PKG=$PKG"
+          adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 2>&1 | tail -3
+          sleep 8
+          echo "=== 当前 Activity ==="
+          adb shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | head -2
+          echo "=== 截图 ==="
+          adb exec-out screencap -p > /tmp/screen.png
+          ls -lh /tmp/screen.png
+          echo "IMG:"; base64 -w0 /tmp/screen.png 2>/dev/null | head -c 200
+
+      - name: hold
+        run: |
+          echo "=== 保持运行 ${{ github.event.inputs.hold }}s ==="
+          sleep ${{ github.event.inputs.hold }}
