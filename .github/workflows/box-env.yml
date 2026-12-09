@@ -1,0 +1,89 @@
+name: box-env
+on:
+  workflow_dispatch:
+    inputs:
+      cmd:
+        description: 'command'
+        required: false
+        default: 'echo hello'
+      hold:
+        description: 'hold seconds'
+        required: false
+        default: '600'
+      script:
+        description: 'custom script base64'
+        required: false
+        default: ''
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: restore-env
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: env-bundle
+          path: /tmp/envbak
+
+      - name: setup
+        run: |
+          set +e
+          if [ -d /tmp/envbak ] && [ "$(ls -A /tmp/envbak 2>/dev/null)" ]; then
+            echo "=== ENV RESTORED ==="
+            # 恢复字体
+            if [ -d /tmp/envbak/fonts ]; then
+              sudo mkdir -p /usr/share/fonts/truetype/wqy
+              sudo cp /tmp/envbak/fonts/* /usr/share/fonts/truetype/wqy/ 2>/dev/null
+              sudo fc-cache -f >/dev/null 2>&1
+            fi
+            # 恢复二进制
+            sudo cp /tmp/envbak/xdotool /usr/local/bin/ 2>/dev/null
+            sudo cp /tmp/envbak/import /usr/local/bin/ 2>/dev/null
+            sudo cp /tmp/envbak/convert /usr/local/bin/ 2>/dev/null
+            sudo chmod +x /usr/local/bin/xdotool /usr/local/bin/import /usr/local/bin/convert 2>/dev/null
+            # 恢复依赖库
+            if [ -d /tmp/envbak/libs ]; then
+              sudo cp /tmp/envbak/libs/* /usr/lib/x86_64-linux-gnu/ 2>/dev/null
+              sudo ldconfig
+            fi
+            echo "已恢复，耗时: $(date +%s)"
+          else
+            echo "=== ENV MISS, 安装 ==="
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq xdotool imagemagick fonts-wqy-zenhei x11-utils 2>&1 | tail -1
+          fi
+          echo "=== 验证 ==="
+          for t in xdotool import convert Xvfb google-chrome node python3; do
+            p=$(command -v $t); echo "$t: ${p:-NO}"
+          done
+
+      - name: boot
+        run: |
+          set +e
+          echo "=== BOOT $(date -u) ==="
+          nproc; free -h | head -2; df -h / | tail -1
+          curl -s -m 10 https://ipinfo.io/json | head -6
+
+          if [ -n "${{ github.event.inputs.script }}" ]; then
+            echo "${{ github.event.inputs.script }}" | base64 -d > /tmp/user.sh
+            echo "=== USER SCRIPT ==="
+            bash /tmp/user.sh
+          fi
+
+          echo "=== CMD ==="
+          ${{ github.event.inputs.cmd }}
+          echo "=== HOLD ==="
+          sleep ${{ github.event.inputs.hold }}
+          echo "=== END $(date -u) ==="
+
+      - name: artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: out-${{ github.run_number }}
+          path: |
+            /tmp/*.png
+            /tmp/out/**
+          if-no-files-found: ignore
+          retention-days: 3
