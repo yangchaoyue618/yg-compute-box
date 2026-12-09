@@ -1,0 +1,39 @@
+name: altare-test
+on:
+  workflow_dispatch:
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: test
+        run: |
+          set +e
+          echo "=== IP INFO ==="
+          curl -s -m 10 https://ipinfo.io/json | head -10
+          echo ""
+          echo "=== ALTARE REGISTER TEST ==="
+          TS=$(date +%s)
+          EMAIL="ghtest${TS}@tiffanytang.icu"
+          USER="ghtest${TS}"
+          echo "email=$EMAIL user=$USER"
+          CODE=$(curl -s -o /tmp/resp.json -w '%{http_code}' -m 25 \
+            -X POST 'https://console.altare.gg/api/auth/register' \
+            -H 'Content-Type: application/json' \
+            -d "{\"email\":\"$EMAIL\",\"username\":\"$USER\",\"password\":\"GhTest2026!x\"}")
+          echo "HTTP=$CODE"
+          echo "RESP=$(cat /tmp/resp.json | head -c 300)"
+          echo ""
+          echo "=== ALTARE LOGIN TEST (老账号) ==="
+          CODE2=$(curl -s -o /tmp/resp2.json -w '%{http_code}' -m 25 \
+            -X POST 'https://console.altare.gg/api/auth/login' \
+            -H 'Content-Type: application/json' \
+            -d '{"identifier":"probe1796796366@tiffanytang.icu","password":"Probe2026!x"}')
+          echo "HTTP=$CODE2"
+          echo "RESP=$(cat /tmp/resp2.json | head -c 300)"
+          echo ""
+          echo "=== 其他站点可达性 ==="
+          for u in https://github.com/signup https://railway.com https://console.deno.com https://huggingface.co; do
+            printf "%-38s " "$u"
+            curl -s -o /dev/null -m 12 -w '%{http_code}\n' -A 'Mozilla/5.0 Chrome/131' "$u"
+          done
