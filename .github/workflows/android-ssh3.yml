@@ -1,0 +1,96 @@
+name: android-ssh3
+on:
+  workflow_dispatch:
+    inputs:
+      hold:
+        description: 'hold seconds'
+        required: false
+        default: '20000'
+jobs:
+  emu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo chmod 666 /dev/kvm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - name: sdk
+        run: |
+          set -e
+          cd $HOME
+          wget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -O cmd.zip
+          unzip -q cmd.zip -d sdk-tmp
+          mkdir -p $HOME/android-sdk/cmdline-tools
+          mv sdk-tmp/cmdline-tools $HOME/android-sdk/cmdline-tools/latest
+          export ANDROID_HOME=$HOME/android-sdk
+          export PATH=$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH
+          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> $GITHUB_PATH
+          echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
+          echo "$ANDROID_HOME/emulator" >> $GITHUB_PATH
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platform-tools" "emulator" "system-images;android-33;google_apis;x86_64" "platforms;android-33" > /dev/null 2>&1
+      - name: avd
+        run: |
+          export ANDROID_HOME=$HOME/android-sdk
+          mkdir -p $HOME/.android/avd/test.avd
+          printf 'avd.ini.encoding=UTF-8\npath=%s/.android/avd/test.avd\npath.rel=avd/test.avd\ntarget=android-33\n' "$HOME" > $HOME/.android/avd/test.ini
+          printf 'AvdId=test\navd.ini.displayname=test\navd.ini.encoding=UTF-8\nabi.type=x86_64\nhw.cpu.arch=x86_64\nhw.cpu.ncore=4\nhw.ramSize=3072\nhw.lcd.width=720\nhw.lcd.height=1280\nhw.lcd.density=320\nhw.gpu.enabled=yes\nhw.gpu.mode=swiftshader_indirect\nhw.keyboard=yes\nhw.mainKeys=no\ndisk.dataPartition.size=4096M\nimage.sysdir.1=system-images/android-33/google_apis/x86_64/\ntag.id=google_apis\ntag.display=Google APIs\n' > $HOME/.android/avd/test.avd/config.ini
+      - name: emulator
+        run: |
+          set +e
+          export ANDROID_HOME=$HOME/android-sdk
+          export PATH=$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH
+          nohup emulator -avd test -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -accel on -memory 3072 > /tmp/emu.log 2>&1 &
+          sleep 15
+          adb start-server && adb wait-for-device
+          for i in $(seq 1 90); do
+            [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && { echo BOOT_OK; break; }
+            sleep 5
+          done
+          adb install -r altare-verify.apk 2>&1 | tail -1
+          adb shell 'echo "_ --remote-debugging-port=9222 --disable-fre --no-first-run" > /data/local/tmp/chrome-command-line' 2>&1 | tail -1
+      - name: sshd
+        run: |
+          set +e
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq openssh-server
+          sudo mkdir -p /root/.ssh
+          echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMsi4Q6sDW4Gm/QGHKkUpTH4I8Y5Ev0KY/6vIt+i84qA gh-android" | sudo tee /root/.ssh/authorized_keys > /dev/null
+          sudo chmod 700 /root/.ssh; sudo chmod 600 /root/.ssh/authorized_keys
+          sudo sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config
+          sudo sed -i 's/^#\?PubkeyAuthentication.*/PubkeyAuthentication yes/' /etc/ssh/sshd_config
+          echo "PermitRootLogin yes" | sudo tee -a /etc/ssh/sshd_config
+          echo "PubkeyAuthentication yes" | sudo tee -a /etc/ssh/sshd_config
+          sudo mkdir -p /run/sshd
+          sudo service ssh start || sudo /usr/sbin/sshd
+          sleep 3
+          sudo ss -tlnp | grep ':22' && echo "SSHD_OK" || echo "SSHD_NO"
+
+      - name: bore
+        env:
+          TK: ${{ github.token }}
+        run: |
+          set +e
+          cd /tmp
+          wget -q https://github.com/ekzhang/bore/releases/download/v0.5.3/bore-v0.5.3-x86_64-unknown-linux-musl.tar.gz -O bore.tgz
+          tar xzf bore.tgz 2>/dev/null && chmod +x bore
+          nohup ./bore local 22 --to bore.pub > /tmp/bore.log 2>&1 &
+          sleep 15
+          echo "=== BORE LOG ==="
+          cat /tmp/bore.log
+          ADDR=$(grep -oE 'bore\.pub:[0-9]+' /tmp/bore.log | head -1)
+          echo "ADDR=[$ADDR]"
+          B=$(printf '%s' "$ADDR" | base64 -w0)
+          curl -s -o /dev/null -m 20 -X PUT -H "Authorization: Bearer $TK" -H 'Accept: application/vnd.github+json' -H 'Content-Type: application/json' \
+            "https://api.github.com/repos/${{ github.repository }}/contents/ssh.txt" \
+            -d "{\"message\":\"addr $ADDR\",\"content\":\"$B\",\"sha\":\"$(curl -s -H "Authorization: Bearer $TK" "https://api.github.com/repos/${{ github.repository }}/contents/ssh.txt" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("sha",""))')\"}"
+          echo "PUSHED"
+
+      - name: hold
+        run: |
+          echo "=== READY, holding ==="
+          sleep ${{ github.event.inputs.hold }}
