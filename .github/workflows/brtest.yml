@@ -1,0 +1,55 @@
+name: brtest
+on:
+  workflow_dispatch:
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: setup
+        run: |
+          set +e
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xdotool x11-utils imagemagick fonts-wqy-zenhei 2>&1 | tail -2
+          echo "=== TOOLS ==="
+          for t in xdotool xvfb-run Xvfb google-chrome import convert; do p=$(command -v $t); echo "$t: ${p:-NO}"; done
+      - name: launch
+        run: |
+          set +e
+          Xvfb :99 -screen 0 1280x900x24 >/dev/null 2>&1 &
+          sleep 3
+          export DISPLAY=:99
+          echo "=== CHROME LAUNCH ==="
+          google-chrome --no-sandbox --disable-dev-shm-usage --disable-gpu \
+            --remote-debugging-port=9222 --user-data-dir=/tmp/pd \
+            --window-size=1280,900 --window-position=0,0 \
+            about:blank > /tmp/chrome.log 2>&1 &
+          sleep 8
+          echo "=== CDP ==="
+          curl -s -m 5 http://127.0.0.1:9222/json/version | head -c 200
+          echo
+          echo "=== WINDOWS ==="
+          xdotool search --name "" 2>/dev/null | head -5
+          echo "=== SCREENSHOT ==="
+          import -window root /tmp/shot.png 2>/dev/null && ls -la /tmp/shot.png
+      - name: visit
+        run: |
+          set +e
+          export DISPLAY=:99
+          # 用 CDP 导航到测试页
+          curl -s -m 10 -X PUT "http://127.0.0.1:9222/json/new?https://www.google.com" > /dev/null 2>&1
+          sleep 8
+          import -window root /tmp/g.png 2>/dev/null
+          echo "=== IP ==="
+          curl -s -m 8 https://ipinfo.io/json | head -6
+          echo "=== TURNSTILE TEST ==="
+          curl -s -m 10 -X PUT "http://127.0.0.1:9222/json/new?https://console.deno.com/login" > /dev/null 2>&1
+          sleep 14
+          import -window root /tmp/deno.png 2>/dev/null
+          ls -la /tmp/*.png 2>/dev/null
+      - name: upload
+        run: |
+          set +e
+          echo "=== FILES ==="
+          ls -la /tmp/*.png 2>/dev/null
+          base64 -w0 /tmp/shot.png 2>/dev/null | head -c 100
