@@ -1,0 +1,25 @@
+name: kvm-test
+on:
+  workflow_dispatch:
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: check
+        run: |
+          set +e
+          echo "=== KVM ==="
+          ls -la /dev/kvm 2>/dev/null && echo "KVM_OK" || echo "KVM_NO"
+          echo "=== CPU ==="
+          grep -oE 'vmx|svm' /proc/cpuinfo | head -1
+          echo "=== 权限 ==="
+          id
+          echo "=== binder ==="
+          ls /dev/binder* 2>/dev/null || echo "no binder"
+          echo "=== docker ==="
+          docker --version
+          echo "=== 测试 redroid ==="
+          sudo apt-get install -y -qq linux-modules-extra-$(uname -r) 2>/dev/null
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder" 2>&1 | head -2
+          ls /dev/binder* 2>/dev/null && echo "BINDER_OK" || echo "BINDER_NO"
