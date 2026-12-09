@@ -1,0 +1,113 @@
+name: flow16-link
+on:
+  workflow_dispatch:
+    inputs:
+      email: { description: 'altare email', required: false, default: 'probe1796796366@tiffanytang.icu' }
+      pass:  { description: 'altare password', required: false, default: 'Probe2026!x' }
+      hook:  { description: 'webhook token', required: false, default: 'ea78a5e6-8bec-4b44-9f81-b5343332bc05' }
+jobs:
+  emu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo chmod 666 /dev/kvm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - name: sdk
+        run: |
+          set -e
+          cd $HOME
+          wget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -O cmd.zip
+          unzip -q cmd.zip -d sdk-tmp
+          mkdir -p $HOME/android-sdk/cmdline-tools
+          mv sdk-tmp/cmdline-tools $HOME/android-sdk/cmdline-tools/latest
+          export ANDROID_HOME=$HOME/android-sdk
+          export PATH=$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH
+          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> $GITHUB_PATH
+          echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
+          echo "$ANDROID_HOME/emulator" >> $GITHUB_PATH
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platform-tools" "emulator" "system-images;android-33;google_apis;x86_64" "platforms;android-33" > /dev/null 2>&1
+      - name: avd
+        run: |
+          export ANDROID_HOME=$HOME/android-sdk
+          mkdir -p $HOME/.android/avd/test.avd
+          printf 'avd.ini.encoding=UTF-8\npath=%s/.android/avd/test.avd\npath.rel=avd/test.avd\ntarget=android-33\n' "$HOME" > $HOME/.android/avd/test.ini
+          printf 'AvdId=test\navd.ini.displayname=test\navd.ini.encoding=UTF-8\nabi.type=x86_64\nhw.cpu.arch=x86_64\nhw.cpu.ncore=4\nhw.ramSize=3072\nhw.lcd.width=720\nhw.lcd.height=1280\nhw.lcd.density=320\nhw.gpu.enabled=yes\nhw.gpu.mode=swiftshader_indirect\nhw.keyboard=yes\nhw.mainKeys=no\ndisk.dataPartition.size=4096M\nimage.sysdir.1=system-images/android-33/google_apis/x86_64/\ntag.id=google_apis\ntag.display=Google APIs\n' > $HOME/.android/avd/test.avd/config.ini
+      - name: emulator
+        run: |
+          set +e
+          export ANDROID_HOME=$HOME/android-sdk
+          export PATH=$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH
+          nohup emulator -avd test -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -accel on -memory 3072 > /tmp/emu.log 2>&1 &
+          sleep 15
+          adb start-server && adb wait-for-device
+          for i in $(seq 1 90); do
+            [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && { echo BOOT_OK; break; }
+            sleep 5
+          done
+          adb install -r altare-verify.apk 2>&1 | tail -1
+      - name: automate
+        env:
+          HELPER: IyEvYmluL2Jhc2gKQURCPSIkQU5EUk9JRF9IT01FL3BsYXRmb3JtLXRvb2xzL2FkYiIKT1VUPS90bXAvb3V0OyBta2RpciAtcCAkT1VUCmR1bXB4bWwoKXsgJEFEQiBzaGVsbCB1aWF1dG9tYXRvciBkdW1wIC9zZGNhcmQvZC54bWwgPi9kZXYvbnVsbCAyPiYxOyAkQURCIHB1bGwgL3NkY2FyZC9kLnhtbCAkT1VUL3RtcC54bWwgPi9kZXYvbnVsbCAyPiYxOyB9CnNuYXAoKXsKICBsb2NhbCBuPSIkMSI7ICRBREIgZXhlYy1vdXQgc2NyZWVuY2FwIC1wID4gJE9VVC8kbi5wbmcgMj4vZGV2L251bGw7IGR1bXB4bWw7IGNwICRPVVQvdG1wLnhtbCAkT1VULyRuLnhtbCAyPi9kZXYvbnVsbAogIGVjaG8gIi0tLSAkbiAtLS0iOyBweXRob24zIC1jICIKaW1wb3J0IHJlCnRyeTogcz1vcGVuKCckT1VULyRuLnhtbCcsZW5jb2Rpbmc9J3V0Zi04JykucmVhZCgpCmV4Y2VwdDogZXhpdCgpCnRzPVtdCmZvciBtIGluIHJlLmZpbmRpdGVyKHIndGV4dD1cIihbXlwiXSspXCInLCBzKToKICAgIHQ9bS5ncm91cCgxKS5zdHJpcCgpCiAgICBpZiB0IGFuZCB0IG5vdCBpbiB0czogdHMuYXBwZW5kKHQpCnByaW50KCcgfCAnLmpvaW4odHNbOjE0XSkpCiIKfQp0YXB4eSgpeyAkQURCIHNoZWxsIGlucHV0IHRhcCAkMSAkMjsgZWNobyAiVEFQICQxLCQyIjsgfQojIOS8mOWFiOeCuSBjbGlja2FibGUg55qECmNsaWNrYygpewogIGxvY2FsIHQ9IiQxIjsgZHVtcHhtbAogIGxvY2FsIHA9JChweXRob24zIC1jICIKaW1wb3J0IHJlCnRyeTogcz1vcGVuKCckT1VUL3RtcC54bWwnLGVuY29kaW5nPSd1dGYtOCcpLnJlYWQoKQpleGNlcHQ6IGV4aXQoKQpiZXN0PU5vbmUKZm9yIG0gaW4gcmUuZmluZGl0ZXIocic8bm9kZShbXj5dKikvPz4nLCBzKToKICAgIGE9bS5ncm91cCgxKQogICAgdHg9cmUuc2VhcmNoKHIndGV4dD1cIihbXlwiXSopXCInLCBhKTsgY2Q9cmUuc2VhcmNoKHInY29udGVudC1kZXNjPVwiKFteXCJdKilcIicsIGEpCiAgICBsYmw9KHR4Lmdyb3VwKDEpIGlmIHR4IGVsc2UgJycpKyhjZC5ncm91cCgxKSBpZiBjZCBlbHNlICcnKQogICAgaWYgbGJsLnN0cmlwKCkhPSckdCc6IGNvbnRpbnVlCiAgICBiZD1yZS5zZWFyY2gocidib3VuZHM9XCJcWyhcZCspLChcZCspXF1cWyhcZCspLChcZCspXF1cIicsIGEpCiAgICBpZiBub3QgYmQ6IGNvbnRpbnVlCiAgICBjaz0nY2xpY2thYmxlPVwidHJ1ZVwiJyBpbiBhCiAgICBpZiBjazogYmVzdD0oaW50KGJkLmdyb3VwKDEpKStpbnQoYmQuZ3JvdXAoMykpKS8vMiwgKGludChiZC5ncm91cCgyKSkraW50KGJkLmdyb3VwKDQpKSkvLzI7IGJyZWFrCiAgICBpZiBiZXN0IGlzIE5vbmU6IGJlc3Q9KGludChiZC5ncm91cCgxKSkraW50KGJkLmdyb3VwKDMpKSkvLzIsIChpbnQoYmQuZ3JvdXAoMikpK2ludChiZC5ncm91cCg0KSkpLy8yCmlmIGJlc3Q6IHByaW50KGYne2Jlc3RbMF19IHtiZXN0WzFdfScpCiIpCiAgaWYgWyAtbiAiJHAiIF07IHRoZW4gJEFEQiBzaGVsbCBpbnB1dCB0YXAgJHA7IGVjaG8gIkNMSUNLQyAnJHQnIEAkcCI7IHJldHVybiAwOyBmaQogIGVjaG8gIk5PICckdCciOyByZXR1cm4gMQp9CmVkaXRwb3MoKXsgZHVtcHhtbDsgcHl0aG9uMyAtYyAiCmltcG9ydCByZQp0cnk6IHM9b3BlbignJE9VVC90bXAueG1sJyxlbmNvZGluZz0ndXRmLTgnKS5yZWFkKCkKZXhjZXB0OiBleGl0KCkKaW5zPWxpc3QocmUuZmluZGl0ZXIocidjbGFzcz1cImFuZHJvaWQud2lkZ2V0LkVkaXRUZXh0XCJbXj5dKmJvdW5kcz1cIlxbKFxkKyksKFxkKylcXVxbKFxkKyksKFxkKylcXVwiJywgcykpCmlmIGxlbihpbnMpPiQxOgogICAgbT1pbnNbJDFdOyBwcmludChmJ3soaW50KG0uZ3JvdXAoMSkpK2ludChtLmdyb3VwKDMpKSkvLzJ9IHsoaW50KG0uZ3JvdXAoMikpK2ludChtLmdyb3VwKDQpKSkvLzJ9JykKIjsgfQpmaWxsaWR4KCl7IGxvY2FsIGk9IiQxIiB0PSIkMiI7IGxvY2FsIHA9JChlZGl0cG9zICRpKTsgaWYgWyAtbiAiJHAiIF07IHRoZW4gJEFEQiBzaGVsbCBpbnB1dCB0YXAgJHA7IHNsZWVwIDE7ICRBREIgc2hlbGwgaW5wdXQgdGV4dCAiJHQiOyBlY2hvICJGSUxMWyRpXT0kdCBAJHAiOyBlbHNlIGVjaG8gIk5PRURJVFskaV0iOyBmaTsgfQpjbGVhcmZpZWxkKCl7IGxvY2FsIHA9JChlZGl0cG9zICQxKTsgWyAtbiAiJHAiIF0gJiYgeyAkQURCIHNoZWxsIGlucHV0IHRhcCAkcDsgc2xlZXAgMTsgJEFEQiBzaGVsbCBpbnB1dCBrZXlldmVudCBLRVlDT0RFX01PVkVfRU5EOyBmb3IgayBpbiAxIDIgMyA0IDUgNiA3IDggOSAxMCAxMSAxMiAxMyAxNCAxNSAxNiAxNyAxOCAxOSAyMCAyMSAyMiAyMyAyNCAyNSAyNiAyNyAyOCAyOSAzMCAzMSAzMjsgZG8gJEFEQiBzaGVsbCBpbnB1dCBrZXlldmVudCBLRVlDT0RFX0RFTDsgZG9uZTsgZWNobyAiQ0xFQVJbJDFdIjsgfTsgfQpza2lwd2l6KCl7CiAgZm9yIGkgaW4gJChzZXEgMSAkMSk7IGRvCiAgICBkdW1weG1sOyBsb2NhbCBoaXQ9IiIKICAgIGZvciB0IGluICJVc2Ugd2l0aG91dCBhbiBhY2NvdW50IiAiTm8gdGhhbmtzIiAiTm90IG5vdyIgIlNraXAiICJHb3QgaXQiICJBY2NlcHQiICJPSyI7IGRvCiAgICAgIGdyZXAgLXEgIiR0IiAiJE9VVC90bXAueG1sIiAyPi9kZXYvbnVsbCAmJiB7IGhpdD0iJHQiOyBicmVhazsgfQogICAgZG9uZQogICAgWyAteiAiJGhpdCIgXSAmJiB7IGVjaG8gIldJWl9ET05FQCRpIjsgcmV0dXJuIDA7IH0KICAgIGNsaWNrYyAiJGhpdCI7IHNsZWVwIDQKICBkb25lCn0KZ2V0Y29kZSgpewogIHB5dGhvbjMgLSAiJDEiICIkMiIgPDwnUFknCmltcG9ydCBzeXMsIGpzb24sIHJlLCB1cmxsaWIucmVxdWVzdAplbWFpbCwgaG9vayA9IHN5cy5hcmd2WzFdLCBzeXMuYXJndlsyXQp0cnk6CiAgICB1cmwgPSAiaHR0cHM6Ly93ZWJob29rLnNpdGUvdG9rZW4vJXMvcmVxdWVzdHM/c29ydGluZz1uZXdlc3QmcGVyX3BhZ2U9MTAiICUgaG9vawogICAgciA9IHVybGxpYi5yZXF1ZXN0LnVybG9wZW4odXJsLCB0aW1lb3V0PTE1KQogICAgZCA9IGpzb24ubG9hZHMoci5yZWFkKCkuZGVjb2RlKCkpCiAgICBmb3IgaXQgaW4gKGQuZ2V0KCdkYXRhJykgb3IgW10pOgogICAgICAgIGMgPSBpdC5nZXQoJ2NvbnRlbnQnKSBvciAnJwogICAgICAgIGlmIGVtYWlsIG5vdCBpbiBjOiBjb250aW51ZQogICAgICAgIG8gPSBqc29uLmxvYWRzKGMpCiAgICAgICAgbSA9IHJlLnNlYXJjaChyJyhcZHs2fSknLCBvLmdldCgnc3ViamVjdCcsICcnKSkKICAgICAgICBpZiBtOiBwcmludChtLmdyb3VwKDEpKTsgYnJlYWsKZXhjZXB0IEV4Y2VwdGlvbjogcGFzcwpQWQp9Cg==
+          CDPJS: Y29uc3QgaHR0cD1yZXF1aXJlKCdodHRwJyk7CmNvbnN0IHNsZWVwPW1zPT5uZXcgUHJvbWlzZShyPT5zZXRUaW1lb3V0KHIsbXMpKTsKY29uc3QgZ2V0Sj1wPT5uZXcgUHJvbWlzZSgocmVzKT0+e2h0dHAuZ2V0KHtob3N0OicxMjcuMC4wLjEnLHBvcnQ6OTIyMixwYXRoOnB9LHI9PntsZXQgZD0nJztyLm9uKCdkYXRhJyxjPT5kKz1jKTtyLm9uKCdlbmQnLCgpPT57dHJ5e3JlcyhKU09OLnBhcnNlKGQpKX1jYXRjaChlKXtyZXMobnVsbCl9fSk7fSkub24oJ2Vycm9yJywoKT0+cmVzKG51bGwpKTt9KTsKY29uc3Qge2V4ZWNTeW5jfT1yZXF1aXJlKCdjaGlsZF9wcm9jZXNzJyk7CmNvbnN0IEVNQUlMPXByb2Nlc3MuZW52LkVNQUlMLFBBU1M9cHJvY2Vzcy5lbnYuUEFTUzsKY29uc3QgUkVQTz1wcm9jZXNzLmVudi5SRVBPfHwneWFuZ2NoYW95dWU2MTgveWctY29tcHV0ZS1ib3gnOwpmdW5jdGlvbiByZWFkQ29kZSgpewogIHRyeXsKICAgIGNvbnN0IHRvaz1wcm9jZXNzLmVudi5HSF9UT0tFTnx8Jyc7CiAgICBjb25zdCBvdXQ9ZXhlY1N5bmMoYGN1cmwgLXMgLW0gMTIgLUggIkF1dGhvcml6YXRpb246IEJlYXJlciAke3Rva30iIC1IICJBY2NlcHQ6IGFwcGxpY2F0aW9uL3ZuZC5naXRodWIranNvbiIgImh0dHBzOi8vYXBpLmdpdGh1Yi5jb20vcmVwb3MvJHtSRVBPfS9jb250ZW50cy9jb2RlLnR4dCJgLHtlbmNvZGluZzondXRmOCcsdGltZW91dDoxODAwMH0pLnRyaW0oKTsKICAgIGNvbnN0IGQ9SlNPTi5wYXJzZShvdXQpOwogICAgaWYoIWQuY29udGVudCkgcmV0dXJuIG51bGw7CiAgICBjb25zdCB0eHQ9QnVmZmVyLmZyb20oZC5jb250ZW50LCdiYXNlNjQnKS50b1N0cmluZygndXRmOCcpOwogICAgY29uc3QgbT10eHQubWF0Y2goL1xiKFxkezZ9KVxiLyk7CiAgICBpZihtICYmIG1bMV0hPT0nMDAwMDAwJykgcmV0dXJuIG1bMV07CiAgfWNhdGNoKGUpe30KICByZXR1cm4gbnVsbDsKfQooYXN5bmMoKT0+ewpsZXQgd3MsSUQ9MCxIPW5ldyBNYXAoKTsKY29uc3Qgc2VuZD0obSxwPXt9KT0+bmV3IFByb21pc2UocmVzPT57Y29uc3QgaWQ9KytJRDtILnNldChpZCxyZXMpO3dzLnNlbmQoSlNPTi5zdHJpbmdpZnkoe2lkLG1ldGhvZDptLHBhcmFtczpwfSkpO3NldFRpbWVvdXQoKCk9PntpZihILmhhcyhpZCkpe0guZGVsZXRlKGlkKTtyZXMoe19fdDoxfSl9fSwyNTAwMCk7fSk7CnRyeXsKICBjb25zdCBsaXN0PWF3YWl0IGdldEooJy9qc29uL2xpc3QnKTsKICBjb25zdCBwYWdlcz0obGlzdHx8W10pLmZpbHRlcih0PT50LnR5cGU9PT0ncGFnZScmJi9hbHRhcmUvLnRlc3QodC51cmx8fCcnKSk7CiAgaWYoIXBhZ2VzLmxlbmd0aCl7Y29uc29sZS5sb2coJ05PX1BBR0UnKTtwcm9jZXNzLmV4aXQoMCk7fQogIHdzPW5ldyBXZWJTb2NrZXQocGFnZXNbMF0ud2ViU29ja2V0RGVidWdnZXJVcmwpOwogIHdzLmFkZEV2ZW50TGlzdGVuZXIoJ21lc3NhZ2UnLGU9Pntjb25zdCBtPUpTT04ucGFyc2UoZS5kYXRhKTtpZihtLmlkJiZILmhhcyhtLmlkKSl7SC5nZXQobS5pZCkobSk7SC5kZWxldGUobS5pZCk7fX0pOwogIGF3YWl0IG5ldyBQcm9taXNlKChyLGopPT57d3MuYWRkRXZlbnRMaXN0ZW5lcignb3Blbicscik7d3MuYWRkRXZlbnRMaXN0ZW5lcignZXJyb3InLGopO30pOwogIGNvbnNvbGUubG9nKCdXU19PSycpOwogIGNvbnN0IGV2PWFzeW5jKHgpPT57Y29uc3Qgcj1hd2FpdCBzZW5kKCdSdW50aW1lLmV2YWx1YXRlJyx7ZXhwcmVzc2lvbjp4LHJldHVybkJ5VmFsdWU6dHJ1ZSxhd2FpdFByb21pc2U6dHJ1ZX0pO3JldHVybiByLnJlc3VsdD8ucmVzdWx0Py52YWx1ZTt9OwoKICBmb3IobGV0IGk9MDtpPDE1O2krKyl7CiAgICBjb25zdCB0PVN0cmluZyhhd2FpdCBldignZG9jdW1lbnQuYm9keT9kb2N1bWVudC5ib2R5LmlubmVyVGV4dDoiIicpKS5yZXBsYWNlKC9ccysvZywnICcpOwogICAgaWYoL0xvZyBpbiB0byBBbHRhcmUvaS50ZXN0KHQpKXtjb25zb2xlLmxvZygnTE9HSU5fUkVBRFknKTticmVhazt9CiAgICBpZigvSnVzdCBhIG1vbWVudHxWZXJpZnlpbmcvaS50ZXN0KHQpKWNvbnNvbGUubG9nKCdDRkAnK2kpOwogICAgYXdhaXQgc2xlZXAoNDAwMCk7CiAgfQogIGNvbnN0IGZpbGw9YXN5bmMoc2VsLHYpPT5ldihgKGZ1bmN0aW9uKCl7CiAgICB2YXIgZT1kb2N1bWVudC5xdWVyeVNlbGVjdG9yKCR7SlNPTi5zdHJpbmdpZnkoc2VsKX0pO2lmKCFlKXJldHVybiAnbm8nOwogICAgZS5mb2N1cygpO3ZhciBwPWUgaW5zdGFuY2VvZiBIVE1MVGV4dEFyZWFFbGVtZW50P0hUTUxUZXh0QXJlYUVsZW1lbnQucHJvdG90eXBlOkhUTUxJbnB1dEVsZW1lbnQucHJvdG90eXBlOwogICAgdmFyIGQ9T2JqZWN0LmdldE93blByb3BlcnR5RGVzY3JpcHRvcihwLCd2YWx1ZScpO2Quc2V0LmNhbGwoZSwke0pTT04uc3RyaW5naWZ5KHYpfSk7CiAgICBlLmRpc3BhdGNoRXZlbnQobmV3IEV2ZW50KCdpbnB1dCcse2J1YmJsZXM6dHJ1ZX0pKTtlLmRpc3BhdGNoRXZlbnQobmV3IEV2ZW50KCdjaGFuZ2UnLHtidWJibGVzOnRydWV9KSk7CiAgICByZXR1cm4gZS52YWx1ZTt9KSgpYCk7CiAgYXdhaXQgZmlsbCgnI2lkZW50aWZpZXInLEVNQUlMKTthd2FpdCBzbGVlcCg4MDApOwogIGF3YWl0IGZpbGwoJyNwYXNzd29yZCcsUEFTUyk7YXdhaXQgc2xlZXAoODAwKTsKICBjb25zb2xlLmxvZygnQ0xJQ0s6JyxTdHJpbmcoYXdhaXQgZXYoYChmdW5jdGlvbigpewogICAgdmFyIGJzPUFycmF5LmZyb20oZG9jdW1lbnQucXVlcnlTZWxlY3RvckFsbCgnYnV0dG9uJykpOwogICAgZm9yKHZhciBrPTA7azxicy5sZW5ndGg7aysrKXt2YXIgdD0oYnNba10uaW5uZXJUZXh0fHwnJykucmVwbGFjZSgvXFxzKy9nLCcgJykudHJpbSgpOwogICAgICBpZih0LnN0YXJ0c1dpdGgoJ0xvZyBpbicpKXtic1trXS5jbGljaygpO3JldHVybiAnb2s6Jyt0O319CiAgICByZXR1cm4gJ25mJzt9KSgpYCkpKTsKCiAgbGV0IG90cFJlYWR5PWZhbHNlOwogIGZvcihsZXQgaT0wO2k8MTI7aSsrKXsKICAgIGF3YWl0IHNsZWVwKDUwMDApOwogICAgY29uc3QgaW5zPVN0cmluZyhhd2FpdCBldigiSlNPTi5zdHJpbmdpZnkoQXJyYXkuZnJvbShkb2N1bWVudC5xdWVyeVNlbGVjdG9yQWxsKCdpbnB1dCcpKS5tYXAoaT0+aS5uYW1lKyc6JytpLm1heExlbmd0aCkpIikpOwogICAgY29uc3QgdD1TdHJpbmcoYXdhaXQgZXYoJ2RvY3VtZW50LmJvZHk/ZG9jdW1lbnQuYm9keS5pbm5lclRleHQ6IiInKSkucmVwbGFjZSgvXHMrL2csJyAnKTsKICAgIGNvbnNvbGUubG9nKCdTJytpKyc6JyxpbnMsJ3wnLHQuc2xpY2UoMCw2MCkpOwogICAgaWYoL2NvZGV8Ni1kaWdpdHzpqozor4HnoIEvaS50ZXN0KHQpICYmIEpTT04ucGFyc2UoaW5zKS5zb21lKHg9Pi9jb2RlfG90cHx2ZXJpZi9pLnRlc3QoeCkpKXtvdHBSZWFkeT10cnVlO2NvbnNvbGUubG9nKCdPVFBfUkVBRFknKTticmVhazt9CiAgfQogIGlmKG90cFJlYWR5KXsKICAgIGxldCBjb2RlPW51bGw7CiAgICBmb3IobGV0IGk9MDtpPDE4MDtpKyspe2NvZGU9cmVhZENvZGUoKTtpZihjb2RlKXtjb25zb2xlLmxvZygnQ09ERT0nK2NvZGUpO2JyZWFrO31jb25zb2xlLmxvZygndycraSk7YXdhaXQgc2xlZXAoNDAwMCk7fQogICAgaWYoY29kZSl7CiAgICAgIGNvbnNvbGUubG9nKCdGSUxMX09UUDonLFN0cmluZyhhd2FpdCBldihgKGZ1bmN0aW9uKCl7CiAgICAgICAgdmFyIGVscz1BcnJheS5mcm9tKGRvY3VtZW50LnF1ZXJ5U2VsZWN0b3JBbGwoJ2lucHV0JykpOwogICAgICAgIHZhciBlPWVscy5maW5kKGk9Pi9jb2RlfG90cHx2ZXJpZi9pLnRlc3QoaS5uYW1lK2kuaWQraS5wbGFjZWhvbGRlcil8fGkubWF4TGVuZ3RoPT09Nil8fGVsc1swXTsKICAgICAgICBpZighZSlyZXR1cm4gJ25vJztlLmZvY3VzKCk7CiAgICAgICAgdmFyIGQ9T2JqZWN0LmdldE93blByb3BlcnR5RGVzY3JpcHRvcihIVE1MSW5wdXRFbGVtZW50LnByb3RvdHlwZSwndmFsdWUnKTsKICAgICAgICBkLnNldC5jYWxsKGUsJyR7Y29kZX0nKTsKICAgICAgICBlLmRpc3BhdGNoRXZlbnQobmV3IEV2ZW50KCdpbnB1dCcse2J1YmJsZXM6dHJ1ZX0pKTtlLmRpc3BhdGNoRXZlbnQobmV3IEV2ZW50KCdjaGFuZ2UnLHtidWJibGVzOnRydWV9KSk7CiAgICAgICAgcmV0dXJuIGUudmFsdWU7fSkoKWApKSk7CiAgICAgIGF3YWl0IHNsZWVwKDE1MDApOwogICAgICBjb25zb2xlLmxvZygnU1VCTUlUX09UUDonLFN0cmluZyhhd2FpdCBldihgKGZ1bmN0aW9uKCl7CiAgICAgICAgdmFyIGJzPUFycmF5LmZyb20oZG9jdW1lbnQucXVlcnlTZWxlY3RvckFsbCgnYnV0dG9uJykpOwogICAgICAgIGZvcih2YXIgaz0wO2s8YnMubGVuZ3RoO2srKyl7dmFyIHQ9KGJzW2tdLmlubmVyVGV4dHx8JycpLnJlcGxhY2UoL1xccysvZywnICcpLnRyaW0oKTsKICAgICAgICAgIGlmKC9eKENvbnRpbnVlfFZlcmlmeXxTdWJtaXR857un57utfOmqjOivgSkvaS50ZXN0KHQpKXtic1trXS5jbGljaygpO3JldHVybiAnb2s6Jyt0O319CiAgICAgICAgdmFyIGY9ZG9jdW1lbnQucXVlcnlTZWxlY3RvcignZm9ybScpO2lmKGYpe2YucmVxdWVzdFN1Ym1pdD9mLnJlcXVlc3RTdWJtaXQoKTpmLnN1Ym1pdCgpO3JldHVybiAnZm9ybSc7fQogICAgICAgIHJldHVybiAnbmYnO30pKClgKSkpOwogICAgICBhd2FpdCBzbGVlcCgyNTAwMCk7CiAgICB9CiAgfQogIGNvbnNvbGUubG9nKCdVMTonLFN0cmluZyhhd2FpdCBldignbG9jYXRpb24uaHJlZicpKSk7CiAgY29uc29sZS5sb2coJ1QxOicsU3RyaW5nKGF3YWl0IGV2KCdkb2N1bWVudC5ib2R5LmlubmVyVGV4dCcpKS5yZXBsYWNlKC9ccysvZywnICcpLnNsaWNlKDAsMzUwKSk7CiAgLy8g5om+IExpbmsgdGhpcyBwaG9uZQogIGNvbnNvbGUubG9nKCdCVE5TOicsU3RyaW5nKGF3YWl0IGV2KCJKU09OLnN0cmluZ2lmeShBcnJheS5mcm9tKGRvY3VtZW50LnF1ZXJ5U2VsZWN0b3JBbGwoJ2J1dHRvbixhJykpLm1hcChiPT5iLmlubmVyVGV4dC5yZXBsYWNlKC9cXHMrL2csJyAnKS50cmltKCkuc2xpY2UoMCwzMCkpLmZpbHRlcihCb29sZWFuKS5zbGljZSgwLDE1KSkiKSkpOwogIGNvbnNvbGUubG9nKCdMSU5LOicsU3RyaW5nKGF3YWl0IGV2KGAoZnVuY3Rpb24oKXsKICAgIHZhciBicz1BcnJheS5mcm9tKGRvY3VtZW50LnF1ZXJ5U2VsZWN0b3JBbGwoJ2J1dHRvbixhJykpOwogICAgZm9yKHZhciBrPTA7azxicy5sZW5ndGg7aysrKXt2YXIgdD0oYnNba10uaW5uZXJUZXh0fHwnJykucmVwbGFjZSgvXFxzKy9nLCcgJykudHJpbSgpOwogICAgICBpZigvTGluayB0aGlzIHBob25lfExpbmsgcGhvbmV8TGluayBBbmRyb2lkfENvbmZpcm0vaS50ZXN0KHQpKXtic1trXS5jbGljaygpO3JldHVybiAnb2s6Jyt0O319CiAgICByZXR1cm4gJ25mJzt9KSgpYCkpKTthd2FpdCBzbGVlcCg4MDAwKTsKICBmb3IobGV0IHE9MDtxPDEyO3ErKyl7CiAgICBjb25zdCB1PVN0cmluZyhhd2FpdCBldignbG9jYXRpb24uaHJlZicpKTsKICAgIGNvbnN0IHR4PVN0cmluZyhhd2FpdCBldignZG9jdW1lbnQuYm9keT9kb2N1bWVudC5ib2R5LmlubmVyVGV4dDoiIicpKS5yZXBsYWNlKC9ccysvZywnICcpLnNsaWNlKDAsMTUwKTsKICAgIGNvbnNvbGUubG9nKCdMTksnK3ErJzonLHUuc2xpY2UoMCw4MCksJ3wnLHR4LnNsaWNlKDAsOTApKTsKICAgIGlmKC9zdWNjZXNzfGxpbmtlZHx2ZXJpZmllZHzlrozmiJB85oiQ5YqfL2kudGVzdCh0eCkpe2NvbnNvbGUubG9nKCdMSU5LX09LJyk7YnJlYWs7fQogICAgaWYoL2FsdGFyZXZlcmlmeS9pLnRlc3QodSkpe2NvbnNvbGUubG9nKCdERUVQTElOSzonK3Uuc2xpY2UoMCwxMjApKTticmVhazt9CiAgICBhd2FpdCBzbGVlcCg4MDAwKTsKICB9CiAgCiAgYXdhaXQgc2xlZXAoMTIwMDApOwogIGNvbnNvbGUubG9nKCdVMjonLFN0cmluZyhhd2FpdCBldignbG9jYXRpb24uaHJlZicpKSk7CiAgY29uc29sZS5sb2coJ1QyOicsU3RyaW5nKGF3YWl0IGV2KCdkb2N1bWVudC5ib2R5LmlubmVyVGV4dCcpKS5yZXBsYWNlKC9ccysvZywnICcpLnNsaWNlKDAsNDAwKSk7CiAgd3MuY2xvc2UoKTsKfWNhdGNoKGUpe2NvbnNvbGUubG9nKCdFUlI6JyxlLm1lc3NhZ2UpO30KcHJvY2Vzcy5leGl0KDApOwp9KSgpOwo=
+          GH_TOKEN: ${{ github.token }}
+          EMAIL: ${{ github.event.inputs.email }}
+          PASS: ${{ github.event.inputs.pass }}
+        run: |
+          set +e
+          export ANDROID_HOME=$HOME/android-sdk
+          export PATH=$ANDROID_HOME/platform-tools:$PATH
+          echo "$HELPER" | base64 -d > /tmp/h.sh && source /tmp/h.sh
+          echo "$CDPJS" | base64 -d > /tmp/cdp.js
+          echo "=== 开 Chrome 调试 ==="
+          adb shell 'echo "_ --remote-debugging-port=9222 --disable-fre --no-first-run" > /data/local/tmp/chrome-command-line' 2>&1 | tail -1
+          adb shell am force-stop com.android.chrome 2>/dev/null
+          sleep 3
+          adb shell monkey -p gg.altare.verify -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+          sleep 10
+          tapxy 360 630
+          sleep 18
+          skipwiz 5
+          sleep 6
+          clickc "Verify you are human"
+          sleep 25
+          echo "=== 建立 CDP 转发 ==="
+          adb forward --remove-all 2>/dev/null
+          adb forward tcp:9222 localabstract:chrome_devtools_remote
+          adb forward --list
+          sleep 5
+          echo "=== CDP 探测 ==="
+          curl -s -m 8 http://127.0.0.1:9222/json/version | head -c 200
+          echo ""
+          npm install ws --silent 2>&1 | tail -1
+          echo "=== 运行 CDP 脚本 ==="
+          node /tmp/cdp.js 2>&1 | head -60
+          snap "30_cdp_state"
+      - name: app-check
+        if: always()
+        run: |
+          set +e
+          export ANDROID_HOME=$HOME/android-sdk
+          export PATH=$ANDROID_HOME/platform-tools:$PATH
+          echo "=== 切回 App ==="
+          adb shell monkey -p gg.altare.verify -c android.intent.category.LAUNCHER 1 2>&1 | tail -2
+          sleep 12
+          adb shell uiautomator dump /sdcard/app.xml 2>&1 | tail -1
+          adb pull /sdcard/app.xml /tmp/out/app.xml 2>&1 | tail -1
+          python3 -c "import re;s=open('/tmp/out/app.xml',encoding='utf-8').read();ts=[];[ts.append(m.group(1).strip()) for m in re.finditer(r'text=.([^\"]+).',s) if m.group(1).strip() and m.group(1).strip() not in ts];print('APP_TEXT:', ' | '.join(ts[:15]))"
+          adb exec-out screencap -p > /tmp/out/app_after.png 2>/dev/null
+          ls -lh /tmp/out/app_after.png
+          adb shell dumpsys activity activities | grep mResumedActivity | head -1
+
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: f5-${{ github.run_number }}
+          path: /tmp/out/
+          retention-days: 3
