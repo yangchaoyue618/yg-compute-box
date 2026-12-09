@@ -1,0 +1,30 @@
+name: box
+on:
+  workflow_dispatch:
+    inputs:
+      cmd:
+        description: 'command'
+        required: false
+        default: 'echo hello'
+      hold:
+        description: 'hold seconds'
+        required: false
+        default: '60'
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: boot
+        run: |
+          echo "=== BOX START ==="
+          uname -a
+          nproc
+          free -h
+          df -h /
+          curl -s -m 10 https://ipinfo.io/json || true
+          echo "=== RUN CMD ==="
+          ${{ github.event.inputs.cmd }}
+          echo "=== HOLD ${{ github.event.inputs.hold }}s ==="
+          sleep ${{ github.event.inputs.hold }}
+          echo "=== BOX END ==="
