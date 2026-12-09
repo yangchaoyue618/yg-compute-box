@@ -1,0 +1,32 @@
+name: probe
+on:
+  workflow_dispatch:
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: probe
+        run: |
+          echo "=== SYSTEM ==="
+          uname -a; nproc; free -h | head -2; df -h / | tail -1
+          echo "=== TOOLS ==="
+          for t in node npm python3 pip docker git curl wget jq ffmpeg google-chrome chromium chromium-browser firefox; do
+            p=$(command -v $t 2>/dev/null); echo "$t: ${p:-NO}"
+          done
+          echo "=== NODE ==="
+          node -v 2>/dev/null; npm -v 2>/dev/null
+          echo "=== PYTHON ==="
+          python3 -V 2>/dev/null
+          echo "=== CHROME VER ==="
+          google-chrome --version 2>/dev/null || chromium --version 2>/dev/null || echo "no chrome"
+          echo "=== PLAYWRIGHT ==="
+          ls ~/.cache/ms-playwright 2>/dev/null || echo "no pw cache"
+          echo "=== DOCKER ==="
+          docker ps 2>&1 | head -3
+          echo "=== SUDO ==="
+          sudo -n true 2>&1 && echo "sudo OK" || echo "sudo NO"
+          echo "=== DISPLAY ==="
+          echo "DISPLAY=${DISPLAY:-none}"
+          echo "=== NET ==="
+          curl -s -m 8 https://ipinfo.io/json | head -6
