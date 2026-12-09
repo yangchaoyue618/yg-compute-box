@@ -1,0 +1,140 @@
+name: box-state
+on:
+  workflow_dispatch:
+    inputs:
+      cmd:
+        description: 'command'
+        required: false
+        default: 'echo hello'
+      hold:
+        description: 'hold seconds'
+        required: false
+        default: '600'
+      save_profile:
+        description: 'save chrome profile after run (1=yes)'
+        required: false
+        default: '1'
+      profile_key:
+        description: 'profile cache key version'
+        required: false
+        default: 'v1'
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      # ---------- 1. 恢复软件环境 ----------
+      - name: restore-env
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: env-bundle
+          path: /tmp/envbak
+
+      # ---------- 2. 恢复 Chrome Profile（登录状态） ----------
+      - name: restore-profile
+        uses: actions/cache@v4
+        with:
+          path: /tmp/chrome-profile
+          key: chrome-profile-${{ github.event.inputs.profile_key || 'v1' }}
+
+      # ---------- 3. 恢复 npm/pw 缓存 ----------
+      - name: cache-npm
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-v1-${{ runner.os }}
+
+      # ---------- 4. 快速装软件 ----------
+      - name: setup
+        run: |
+          set +e
+          if [ -d /tmp/envbak ] && [ "$(ls -A /tmp/envbak 2>/dev/null)" ]; then
+            echo "=== ENV RESTORED ==="
+            if [ -d /tmp/envbak/fonts ]; then
+              sudo mkdir -p /usr/share/fonts/truetype/wqy
+              sudo cp /tmp/envbak/fonts/* /usr/share/fonts/truetype/wqy/ 2>/dev/null
+              sudo fc-cache -f >/dev/null 2>&1
+            fi
+            for b in xdotool import convert; do
+              [ -f /tmp/envbak/$b ] && sudo cp /tmp/envbak/$b /usr/local/bin/ && sudo chmod +x /usr/local/bin/$b
+            done
+            [ -d /tmp/envbak/libs ] && sudo cp /tmp/envbak/libs/* /usr/lib/x86_64-linux-gnu/ 2>/dev/null && sudo ldconfig
+          else
+            echo "=== ENV MISS, apt install ==="
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq xdotool imagemagick fonts-wqy-zenhei x11-utils 2>&1 | tail -1
+          fi
+          # xdotool 可能缺库，兜底
+          command -v xdotool >/dev/null || sudo apt-get install -y -qq xdotool 2>&1 | tail -1
+          echo "=== 验证 ==="
+          for t in xdotool import convert Xvfb google-chrome node python3; do
+            p=$(command -v $t); echo "$t: ${p:-NO}"
+          done
+
+      # ---------- 5. 检查 profile 状态 ----------
+      - name: profile-info
+        run: |
+          set +e
+          if [ -d /tmp/chrome-profile ] && [ -n "$(ls -A /tmp/chrome-profile 2>/dev/null)" ]; then
+            echo "=== PROFILE HIT ==="
+            du -sh /tmp/chrome-profile 2>/dev/null
+            # 列出保存的 cookie 数据库
+            ls -la /tmp/chrome-profile/Default/Cookies 2>/dev/null
+            ls -la /tmp/chrome-profile/Default/Login\ Data 2>/dev/null
+            echo "文件数: $(find /tmp/chrome-profile -type f 2>/dev/null | wc -l)"
+          else
+            echo "=== PROFILE MISS（首次，登录后会保存）==="
+            mkdir -p /tmp/chrome-profile
+          fi
+
+      # ---------- 6. 启动 Chrome（带 profile） ----------
+      - name: launch-chrome
+        run: |
+          set +e
+          Xvfb :99 -screen 0 1280x900x24 >/dev/null 2>&1 &
+          sleep 3
+          export DISPLAY=:99
+          google-chrome \
+            --no-sandbox --no-first-run --no-default-browser-check \
+            --disable-dev-shm-usage --disable-gpu \
+            --remote-debugging-port=9222 \
+            --user-data-dir=/tmp/chrome-profile \
+            --window-size=1280,900 --window-position=0,0 \
+            about:blank > /tmp/chrome.log 2>&1 &
+          sleep 10
+          echo "=== CDP ==="
+          curl -s -m 6 http://127.0.0.1:9222/json/version | python3 -c 'import sys,json;print(json.load(sys.stdin)["Browser"])' 2>/dev/null || echo "CDP FAIL"
+          echo "=== COOKIES ==="
+          ls -la /tmp/chrome-profile/Default/Cookies 2>/dev/null || echo "no cookies yet"
+
+      # ---------- 7. 跑任务 ----------
+      - name: boot
+        run: |
+          set +e
+          echo "=== BOOT $(date -u) ==="
+          export DISPLAY=:99
+          nproc; free -h | head -2
+          curl -s -m 10 https://ipinfo.io/json | head -6
+          echo "=== CMD ==="
+          ${{ github.event.inputs.cmd }}
+          echo "=== HOLD ==="
+          sleep ${{ github.event.inputs.hold }}
+          echo "=== END ==="
+
+      # ---------- 8. 保存前清理锁文件 ----------
+      - name: cleanup-profile
+        if: always()
+        run: |
+          set +e
+          echo "=== 清理 Chrome 锁 ==="
+          pkill -f chrome 2>/dev/null
+          sleep 2
+          rm -rf /tmp/chrome-profile/SingletonLock 2>/dev/null
+          rm -rf /tmp/chrome-profile/SingletonCookie 2>/dev/null
+          rm -rf /tmp/chrome-profile/SingletonSocket 2>/dev/null
+          rm -rf /tmp/chrome-profile/Default/Cache 2>/dev/null
+          rm -rf /tmp/chrome-profile/Default/Code\ Cache 2>/dev/null
+          rm -rf /tmp/chrome-profile/Default/GPUCache 2>/dev/null
+          echo "清理后大小: $(du -sh /tmp/chrome-profile 2>/dev/null)"
+          echo "Cookies: $(ls -la /tmp/chrome-profile/Default/Cookies 2>/dev/null | awk '{print $5}')"
