@@ -1,0 +1,28 @@
+name: diag
+on:
+  workflow_dispatch:
+jobs:
+  d:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: test-webhook
+        run: |
+          echo "=== curl webhook ==="
+          curl -s -m 15 -o /tmp/w.json -w 'HTTP=%{http_code} size=%{size_download}\n' "https://webhook.site/token/ea78a5e6-8bec-4b44-9f81-b5343332bc05/requests?sorting=newest&per_page=5" 2>&1
+          echo "=== head ==="
+          head -c 300 /tmp/w.json
+          echo ""
+          echo "=== 解析 ==="
+          python3 -c "
+import json,sys
+try:
+    d=json.load(open('/tmp/w.json'))
+    print('total:', d.get('total'))
+    for it in (d.get('data') or [])[:3]:
+        c=it.get('content') or ''
+        try:
+            o=json.loads(c); print(it.get('created_at','')[:19],'|',o.get('to'),'|',(o.get('subject') or '')[:40])
+        except: print('raw:', c[:60])
+except Exception as e: print('ERR', e)
+"
