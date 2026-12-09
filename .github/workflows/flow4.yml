@@ -1,0 +1,87 @@
+name: flow4
+on:
+  workflow_dispatch:
+jobs:
+  emu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo chmod 666 /dev/kvm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - name: sdk
+        run: |
+          set -e
+          cd $HOME
+          wget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -O cmd.zip
+          unzip -q cmd.zip -d sdk-tmp
+          mkdir -p $HOME/android-sdk/cmdline-tools
+          mv sdk-tmp/cmdline-tools $HOME/android-sdk/cmdline-tools/latest
+          export ANDROID_HOME=$HOME/android-sdk
+          export PATH=$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH
+          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> $GITHUB_PATH
+          echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
+          echo "$ANDROID_HOME/emulator" >> $GITHUB_PATH
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platform-tools" "emulator" "system-images;android-33;google_apis;x86_64" "platforms;android-33" > /dev/null 2>&1
+      - name: avd
+        run: |
+          export ANDROID_HOME=$HOME/android-sdk
+          mkdir -p $HOME/.android/avd/test.avd
+          printf 'avd.ini.encoding=UTF-8\npath=%s/.android/avd/test.avd\npath.rel=avd/test.avd\ntarget=android-33\n' "$HOME" > $HOME/.android/avd/test.ini
+          printf 'AvdId=test\navd.ini.displayname=test\navd.ini.encoding=UTF-8\nabi.type=x86_64\nhw.cpu.arch=x86_64\nhw.cpu.ncore=4\nhw.ramSize=3072\nhw.lcd.width=720\nhw.lcd.height=1280\nhw.lcd.density=320\nhw.gpu.enabled=yes\nhw.gpu.mode=swiftshader_indirect\nhw.keyboard=yes\nhw.mainKeys=no\ndisk.dataPartition.size=4096M\nimage.sysdir.1=system-images/android-33/google_apis/x86_64/\ntag.id=google_apis\ntag.display=Google APIs\n' > $HOME/.android/avd/test.avd/config.ini
+      - name: emulator
+        run: |
+          set +e
+          export ANDROID_HOME=$HOME/android-sdk
+          export PATH=$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH
+          nohup emulator -avd test -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -accel on -memory 3072 > /tmp/emu.log 2>&1 &
+          sleep 15
+          adb start-server && adb wait-for-device
+          for i in $(seq 1 90); do
+            [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && { echo BOOT_OK; break; }
+            sleep 5
+          done
+      - name: disable-fre
+        run: |
+          export ANDROID_HOME=$HOME/android-sdk
+          export PATH=$ANDROID_HOME/platform-tools:$PATH
+          adb shell 'echo "chrome --disable-fre --no-first-run --no-default-browser-check" > /data/local/tmp/chrome-command-line' 2>&1 | tail -1
+          adb shell run-as com.android.chrome cat /data/local/tmp/chrome-command-line 2>/dev/null || echo "cmd-file-set"
+          adb install -r altare-verify.apk 2>&1 | tail -1
+      - name: automate
+        env:
+          HELPER: IyEvYmluL2Jhc2gKQURCPSIkQU5EUk9JRF9IT01FL3BsYXRmb3JtLXRvb2xzL2FkYiIKT1VUPS90bXAvb3V0Cm1rZGlyIC1wICRPVVQKCmR1bXB4bWwoKSB7CiAgJEFEQiBzaGVsbCB1aWF1dG9tYXRvciBkdW1wIC9zZGNhcmQvZC54bWwgPi9kZXYvbnVsbCAyPiYxCiAgJEFEQiBwdWxsIC9zZGNhcmQvZC54bWwgJE9VVC90bXAueG1sID4vZGV2L251bGwgMj4mMQp9CgpzbmFwKCkgewogIGxvY2FsIG49IiQxIgogICRBREIgZXhlYy1vdXQgc2NyZWVuY2FwIC1wID4gJE9VVC8kbi5wbmcgMj4vZGV2L251bGwKICBkdW1weG1sCiAgY3AgJE9VVC90bXAueG1sICRPVVQvJG4ueG1sIDI+L2Rldi9udWxsCiAgZWNobyAiLS0tIFNOQVAgJG4gLS0tIgogIHB5dGhvbjMgLWMgIgppbXBvcnQgcmUKdHJ5OgogICAgcz1vcGVuKCckT1VULyRuLnhtbCcsZW5jb2Rpbmc9J3V0Zi04JykucmVhZCgpCiAgICBvdXQ9W10KICAgIGZvciBtIGluIHJlLmZpbmRpdGVyKHInPG5vZGUoW14+XSopLz8+Jywgcyk6CiAgICAgICAgYT1tLmdyb3VwKDEpCiAgICAgICAgdHg9cmUuc2VhcmNoKHIndGV4dD1cIihbXlwiXSopXCInLCBhKQogICAgICAgIGJkPXJlLnNlYXJjaChyJ2JvdW5kcz1cIlxbKFxkKyksKFxkKylcXVxbKFxkKyksKFxkKylcXVwiJywgYSkKICAgICAgICBpZiB0eCBhbmQgdHguZ3JvdXAoMSkuc3RyaXAoKSBhbmQgYmQ6CiAgICAgICAgICAgIHg9KGludChiZC5ncm91cCgxKSkraW50KGJkLmdyb3VwKDMpKSkvLzIKICAgICAgICAgICAgeT0oaW50KGJkLmdyb3VwKDIpKStpbnQoYmQuZ3JvdXAoNCkpKS8vMgogICAgICAgICAgICBjaz0nQycgaWYgJ2NsaWNrYWJsZT1cInRydWVcIicgaW4gYSBlbHNlICcnCiAgICAgICAgICAgIG91dC5hcHBlbmQoZid7dHguZ3JvdXAoMSkuc3RyaXAoKVs6MjhdfUB7eH0se3l9e2NrfScpCiAgICBwcmludCgnIHwgJy5qb2luKG91dFs6MTRdKSkKZXhjZXB0IEV4Y2VwdGlvbiBhcyBlOiBwcmludCgnRVJSJyxlKQoiCn0KCnRhcHh5KCkgeyAkQURCIHNoZWxsIGlucHV0IHRhcCAkMSAkMjsgZWNobyAiVEFQICQxLCQyIjsgfQoKIyDmjInmlofmnKzngrnlh7vvvIjku7vmhI/oioLngrnvvIzlj6ropoHlkKvor6XmlofmnKzvvIkKY2xpY2t0ZXh0KCkgewogIGxvY2FsIHQ9IiQxIgogIGR1bXB4bWwKICBsb2NhbCBwPSQocHl0aG9uMyAtYyAiCmltcG9ydCByZQp0cnk6IHM9b3BlbignJE9VVC90bXAueG1sJyxlbmNvZGluZz0ndXRmLTgnKS5yZWFkKCkKZXhjZXB0OiBleGl0KCkKZm9yIG0gaW4gcmUuZmluZGl0ZXIocic8bm9kZShbXj5dKikvPz4nLCBzKToKICAgIGE9bS5ncm91cCgxKQogICAgdHg9cmUuc2VhcmNoKHIndGV4dD1cIihbXlwiXSopXCInLCBhKQogICAgaWYgbm90IHR4IG9yICckdCcgbm90IGluIHR4Lmdyb3VwKDEpOiBjb250aW51ZQogICAgYmQ9cmUuc2VhcmNoKHInYm91bmRzPVwiXFsoXGQrKSwoXGQrKVxdXFsoXGQrKSwoXGQrKVxdXCInLCBhKQogICAgaWYgYmQ6CiAgICAgICAgcHJpbnQoZid7KGludChiZC5ncm91cCgxKSkraW50KGJkLmdyb3VwKDMpKSkvLzJ9IHsoaW50KGJkLmdyb3VwKDIpKStpbnQoYmQuZ3JvdXAoNCkpKS8vMn0nKTsgYnJlYWsKIikKICBpZiBbIC1uICIkcCIgXTsgdGhlbiAkQURCIHNoZWxsIGlucHV0IHRhcCAkcDsgZWNobyAiQ0xJQ0sgJyR0JyBAJHAiOyByZXR1cm4gMDsgZmkKICBlY2hvICJOTyAnJHQnIjsgcmV0dXJuIDEKfQoKIyDmib7nrKzkuIDkuKogRWRpdFRleHQg5Z2Q5qCHCmVkaXRwb3MoKSB7CiAgZHVtcHhtbAogIHB5dGhvbjMgLWMgIgppbXBvcnQgcmUKdHJ5OiBzPW9wZW4oJyRPVVQvdG1wLnhtbCcsZW5jb2Rpbmc9J3V0Zi04JykucmVhZCgpCmV4Y2VwdDogZXhpdCgpCmlucz1saXN0KHJlLmZpbmRpdGVyKHInY2xhc3M9XCJhbmRyb2lkLndpZGdldC5FZGl0VGV4dFwiW14+XSpib3VuZHM9XCJcWyhcZCspLChcZCspXF1cWyhcZCspLChcZCspXF1cIicsIHMpKQppZiBsZW4oaW5zKT4kMToKICAgIG09aW5zWyQxXQogICAgcHJpbnQoZid7KGludChtLmdyb3VwKDEpKStpbnQobS5ncm91cCgzKSkpLy8yfSB7KGludChtLmdyb3VwKDIpKStpbnQobS5ncm91cCg0KSkpLy8yfScpCiIKfQoKIyDlvqrnjq/ot7Pov4fmiYDmnInlvJXlr7wKc2tpcF93aXphcmQoKSB7CiAgbG9jYWwgbWF4PSQxCiAgZm9yIGkgaW4gJChzZXEgMSAkbWF4KTsgZG8KICAgIGR1bXB4bWwKICAgIGxvY2FsIGhpdD0iIgogICAgZm9yIHQgaW4gIlVzZSB3aXRob3V0IGFuIGFjY291bnQiICJObyB0aGFua3MiICJOb3Qgbm93IiAiU2tpcCIgIkdvdCBpdCIgIk5leHQiICJDb250aW51ZSIgIkFjY2VwdCIgIk9LIiAiRGlzbWlzcyI7IGRvCiAgICAgIGlmIGdyZXAgLXEgIiR0IiAiJE9VVC90bXAueG1sIiAyPi9kZXYvbnVsbDsgdGhlbiBoaXQ9IiR0IjsgYnJlYWs7IGZpCiAgICBkb25lCiAgICBpZiBbIC16ICIkaGl0IiBdOyB0aGVuIGVjaG8gIldJWkFSRF9ET05FIHN0ZXA9JGkiOyByZXR1cm4gMDsgZmkKICAgIGNsaWNrdGV4dCAiJGhpdCIKICAgIHNsZWVwIDUKICBkb25lCiAgZWNobyAiV0laQVJEX01BWCIKfQo=
+        run: |
+          set +e
+          export ANDROID_HOME=$HOME/android-sdk
+          export PATH=$ANDROID_HOME/platform-tools:$PATH
+          echo "$HELPER" | base64 -d > /tmp/h.sh && source /tmp/h.sh
+          adb shell monkey -p gg.altare.verify -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+          sleep 10
+          snap "01_app"
+          echo "=== TAP Sign in ==="
+          tapxy 360 630
+          sleep 18
+          snap "02_chrome"
+          echo "=== 跳过 Chrome 引导 ==="
+          skip_wizard 6
+          sleep 8
+          snap "03_after_wizard"
+          adb shell dumpsys activity activities | grep -E "mResumedActivity" | head -1
+          sleep 12
+          snap "04_altare_page"
+          echo "=== 等页面加载 ==="
+          sleep 15
+          snap "05_loaded"
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: f4-${{ github.run_number }}
+          path: /tmp/out/
+          retention-days: 3
