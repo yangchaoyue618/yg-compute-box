@@ -1,0 +1,40 @@
+name: ci-matrix
+on:
+  workflow_dispatch:
+    inputs:
+      nodes:
+        description: 'parallel nodes'
+        default: '5'
+      hold:
+        description: 'hold minutes'
+        default: '5'
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        shard: [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: env
+        run: |
+          echo "SHARD=${{ matrix.shard }}"
+          nproc; free -m | head -2; df -h / | tail -1
+          curl -s -m 10 https://api.ipify.org; echo
+      - name: setup
+        run: |
+          python3 -V; node -v || true
+          pip install --quiet requests 2>/dev/null || true
+      - name: smoke
+        run: |
+          python3 -c "import platform,socket;print(platform.node(),socket.gethostname())"
+          echo "shard ${{ matrix.shard }} ok"
+      - name: hold
+        run: sleep ${{ inputs.hold }}m
+      - name: summary
+        run: echo "SHARD=${{ matrix.shard }} END=$(date -u +%FT%TZ)"
