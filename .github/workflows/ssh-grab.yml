@@ -1,0 +1,33 @@
+name: ssh-grab
+on:
+  schedule:
+    - cron: '2 0 * * *'      # UTC 00:02 = 北京 08:02（名额 00:00:01 重置）
+    - cron: '15 0 * * *'     # UTC 00:15 再补一次
+  workflow_dispatch:
+jobs:
+  grab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: grab
+        env:
+          SSH_USER: ${{ vars.SSH_USER || 'ygauto' }}
+          SSH_PASS: ${{ secrets.SSH_PASS || 'YgSsh2026!x' }}
+        run: node grab.js
+      - name: save-result
+        if: always()
+        run: |
+          mkdir -p out
+          date -u > out/last-run.txt
+          node grab.js > out/result.txt 2>&1 || true
+          cat out/result.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: grab-${{ github.run_number }}
+          path: out/
+          retention-days: 7
