@@ -1,0 +1,115 @@
+name: altare-bulk
+
+on:
+  workflow_dispatch:
+    inputs:
+      count:
+        default: '1'
+      start_index:
+        default: '32'
+  schedule:
+    - cron: '23 */4 * * *'
+
+jobs:
+  reg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install -q playwright requests
+          python -m playwright install --with-deps chromium
+      - name: register
+        env:
+          COUNT: ${{ github.event.inputs.count || '1' }}
+          START: ${{ github.event.inputs.start_index || '32' }}
+          HOOK: a0ea35e0-ece7-4456-918b-4beaf43af7e6
+        run: |
+          python3 - <<'PY'
+          import os, time, re, json, random, string, requests
+          from playwright.sync_api import sync_playwright
+
+          N=int(os.environ.get('COUNT','1')); START=int(os.environ.get('START','32'))
+          HOOK=os.environ.get('HOOK')
+          PW='Altare2026!x'
+          B='https://console.altare.gg'
+
+          def get_code(email, t0, wait=90):
+              for _ in range(wait//5):
+                  try:
+                      r=requests.get(f'https://webhook.site/token/{HOOK}/requests?sorting=newest', timeout=20).json()
+                      for it in (r.get('data') or [])[:6]:
+                          c=it.get('content') or ''
+                          if email in c:
+                              m=re.search(r'(\d{6}) is your Altare verification code', c)
+                              if m: return m.group(1)
+                              m2=re.findall(r'\b(\d{6})\b', c)
+                              if m2: return m2[0]
+                  except Exception: pass
+                  time.sleep(5)
+              return None
+
+          out=[]
+          for i in range(N):
+              idx=START+i
+              un='alt'+str(int(time.time()))[-5:]+str(random.randint(10,99))
+              em=un+'@tiffanytang.icu'
+              rec={'index':idx,'username':un,'email':em,'password':PW,'code':None,'status':'?'}
+              try:
+                  with sync_playwright() as p:
+                      b=p.chromium.launch(headless=True,args=['--no-sandbox','--disable-blink-features=AutomationControlled'])
+                      ctx=b.new_context(user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',locale='zh-CN',viewport={'width':1280,'height':900})
+                      pg=ctx.new_page()
+                      resp=[]
+                      pg.on('response', lambda r: resp.append((r.status, r.url)) if '/api/auth/register' in r.url else None)
+                      pg.goto(B+'/register', wait_until='domcontentloaded', timeout=90000)
+                      pg.wait_for_timeout(6000)
+                      pg.fill('input[name="email"]', em)
+                      pg.fill('input[name="username"]', un)
+                      pg.fill('input[name="password"]', PW)
+                      pg.fill('input[name="passwordConfirmation"]', PW)
+                      pg.wait_for_timeout(600)
+                      t0=time.time()
+                      pg.click('button:has-text("Send verification")')
+                      pg.wait_for_timeout(9000)
+                      rec['reg_status']=resp[-1][0] if resp else None
+                      body=pg.inner_text('body')
+                      if '429' in str(resp) or 'busy' in body.lower() or '频繁' in body:
+                          rec['status']='RATE_LIMIT'
+                      else:
+                          code=get_code(em, t0)
+                          rec['code']=code
+                          if not code:
+                              rec['status']='NO_CODE'
+                          else:
+                              # 填验证码
+                              boxes=pg.query_selector_all('input')
+                              filled=False
+                              for sel in ['input[name="code"]','input[placeholder*="code" i]','input[inputmode="numeric"]']:
+                                  el=pg.query_selector(sel)
+                                  if el:
+                                      el.fill(code); filled=True; break
+                              if filled:
+                                  for t in ['Verify','验证','Confirm','Submit','Register','创建']:
+                                      btn=pg.query_selector(f'button:has-text("{t}")')
+                                      if btn: btn.click(); break
+                                  pg.wait_for_timeout(10000)
+                              rec['status']='CODE_SENT' if not filled else 'VERIFIED_ATTEMPT'
+                              rec['final_url']=pg.url
+                      rec['body']=body[:200].replace('\n',' ')
+                      b.close()
+              except Exception as e:
+                  rec['status']='ERR'; rec['err']=str(e)[:150]
+              print(json.dumps(rec,ensure_ascii=False), flush=True)
+              out.append(rec)
+              time.sleep(6)
+
+          print('===RESULT===')
+          print(json.dumps(out,ensure_ascii=False,indent=1))
+          open('altare_accounts.json','w').write(json.dumps(out,ensure_ascii=False,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: altare-accounts, path: altare_accounts.json}
