@@ -1,0 +1,67 @@
+name: e2b-qq9
+
+on:
+  workflow_dispatch:
+    inputs:
+      count:
+        description: '次数'
+        default: '5'
+
+jobs:
+  reg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: deps
+        run: |
+          pip install -q playwright requests
+          python -m playwright install --with-deps chromium
+      - name: go
+        env:
+          COUNT: ${{ github.event.inputs.count || '5' }}
+        run: |
+          python3 - <<'PY'
+          import os, time, random, string, json
+          from playwright.sync_api import sync_playwright
+          COUNT=int(os.environ.get('COUNT','5'))
+          def attempt(email,pw):
+              with sync_playwright() as p:
+                  b=p.chromium.launch(headless=True,args=['--no-sandbox','--disable-blink-features=AutomationControlled'])
+                  ctx=b.new_context(user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',locale='en-US',viewport={'width':1280,'height':900})
+                  pg=ctx.new_page()
+                  pg.goto('https://console.e2b.dev/registration',wait_until='domcontentloaded',timeout=60000)
+                  pg.wait_for_timeout(4000)
+                  try:
+                      pg.fill('input[name="traits.email"]',email,timeout=15000)
+                      pg.fill('input[name="traits.name"]','Yg User')
+                      pg.fill('input[name="password"]',pw)
+                      pg.wait_for_timeout(700)
+                      pg.click('button:has-text("Sign up")')
+                      pg.wait_for_timeout(11000)
+                  except Exception as e:
+                      return 'ERR',str(e)[:90]
+                  url=pg.url; body=pg.inner_text('body')
+                  b.close()
+                  if 'valid email' in body: return 'REJECT',url
+                  if 'verification' in url or 'verify' in url.lower(): return 'OK',url
+                  return 'OTHER',url+' '+body[:80].replace('\n',' ')
+          good=[]
+          for i in range(COUNT):
+              em=''.join(random.choices(string.digits,k=9))+'@qq.com'
+              pw='E2b2026!'+''.join(random.choices(string.ascii_letters+string.digits,k=4))
+              st,dt=attempt(em,pw)
+              print(f'[{i+1}] {em:22} {st:7} {dt[:80]}',flush=True)
+              if st=='OK': good.append({'email':em,'password':pw})
+              time.sleep(4)
+          print('===OK===',json.dumps(good,ensure_ascii=False))
+          open('e2b_accounts.json','w').write(json.dumps(good,ensure_ascii=False,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2b-qq9
+          path: e2b_accounts.json
+          if-no-files-found: ignore
