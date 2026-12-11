@@ -1,0 +1,88 @@
+name: e2b-bulk
+
+on:
+  workflow_dispatch:
+    inputs:
+      count:
+        description: '注册账号数'
+        default: '1'
+      email_domain:
+        description: '邮箱域名'
+        default: 'qq.com'
+  schedule:
+    - cron: '17 */6 * * *'
+
+jobs:
+  reg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: deps
+        run: |
+          pip install -q playwright requests
+          python -m playwright install --with-deps chromium
+      - name: register
+        env:
+          COUNT: ${{ github.event.inputs.count || '1' }}
+          DOMAIN: ${{ github.event.inputs.email_domain || 'qq.com' }}
+        run: |
+          python3 - <<'PY'
+          import os, time, re, json, random, string
+          from playwright.sync_api import sync_playwright
+
+          COUNT = int(os.environ.get('COUNT','1'))
+          DOMAIN = os.environ.get('DOMAIN','qq.com')
+          PW = 'E2b2026!' + ''.join(random.choices(string.ascii_letters+string.digits,k=4))
+
+          def reg(email):
+              with sync_playwright() as p:
+                  b = p.chromium.launch(headless=True, args=['--no-sandbox','--disable-blink-features=AutomationControlled'])
+                  ctx = b.new_context(
+                      user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                      locale='en-US', viewport={'width':1280,'height':900})
+                  pg = ctx.new_page()
+                  pg.goto('https://console.e2b.dev/registration', wait_until='domcontentloaded', timeout=60000)
+                  pg.wait_for_timeout(4000)
+                  try:
+                      pg.fill('input[name="traits.email"]', email, timeout=15000)
+                      pg.fill('input[name="traits.name"]', 'Yg User')
+                      pg.fill('input[name="password"]', PW)
+                      pg.wait_for_timeout(800)
+                      pg.click('button:has-text("Sign up")')
+                      pg.wait_for_timeout(12000)
+                  except Exception as e:
+                      print('fill/click err:', str(e)[:120])
+                  url = pg.url
+                  body = pg.inner_text('body')[:400].replace('\n',' ')
+                  b.close()
+                  return url, body
+
+          results=[]
+          for i in range(COUNT):
+              em = 'zz' + str(int(time.time()*1000))[-9:] + str(random.randint(10,99)) + '@' + DOMAIN
+              try:
+                  url, body = reg(em)
+              except Exception as e:
+                  url, body = 'ERR', str(e)[:150]
+              ok = ('verification' in url) or ('verify' in url.lower()) or ('console.e2b.dev/' == url[-19:])
+              print(f'[{i+1}] {em} | {url[:70]} | {body[:150]}')
+              if ok:
+                  results.append({'email':em,'password':PW,'url':url})
+                  print('   ✅ 注册推进到验证页')
+              else:
+                  print('   ⚠️ 未推进')
+              time.sleep(5)
+
+          print('===RESULT===')
+          print(json.dumps(results, ensure_ascii=False))
+          with open('e2b_accounts.json','w') as f: json.dump(results,f,ensure_ascii=False,indent=2)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2b-accounts
+          path: e2b_accounts.json
+          if-no-files-found: ignore
