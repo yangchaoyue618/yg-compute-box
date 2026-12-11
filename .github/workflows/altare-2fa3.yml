@@ -1,0 +1,143 @@
+name: altare-2fa3
+
+on:
+  workflow_dispatch:
+    inputs:
+      accounts: {description: 'JSON', required: true}
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.11'}
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb
+          pip install -q playwright requests curl_cffi
+          python -m playwright install --with-deps chrome || python -m playwright install --with-deps chromium
+      - name: run
+        env:
+          ACCS: ${{ github.event.inputs.accounts }}
+          CFT: ${{ secrets.CF_TOKEN }}
+          NS: ${{ secrets.CF_KV_NS }}
+          CFACC: ${{ secrets.CF_ACC }}
+        run: |
+          xvfb-run -a --server-args="-screen 0 1366x900x24" python3 - <<'PY'
+          import os, json, time, base64, hmac, hashlib, struct, urllib.parse, requests
+          from playwright.sync_api import sync_playwright
+          from curl_cffi import requests as cr
+          B='https://console.altare.gg'
+          CFT=os.environ['CFT']; NS=os.environ['NS']; A=os.environ['CFACC']
+          accs=json.loads(os.environ['ACCS'])
+          def totp(sec):
+              s2=sec.replace(' ','').upper()
+              k=base64.b32decode(s2+'='*((8-len(s2)%8)%8))
+              h=hmac.new(k,struct.pack('>Q',int(time.time())//30),hashlib.sha1).digest()
+              o=h[-1]&0x0f
+              return str((struct.unpack('>I',h[o:o+4])[0]&0x7fffffff)%1000000).zfill(6)
+          def kv(em, t0=None, wait=90):
+              k=urllib.parse.quote('code:'+em,safe='')
+              start=time.time()
+              while time.time()-start<wait:
+                  try:
+                      r=requests.get(f'https://api.cloudflare.com/client/v4/accounts/{A}/storage/kv/namespaces/{NS}/values/{k}',
+                                     headers={'Authorization':'Bearer '+CFT},timeout=15)
+                      v=r.text.strip()
+                      if r.status_code==200 and v.isdigit() and len(v)==6: return v
+                  except Exception: pass
+                  time.sleep(3)
+              return None
+
+          out=[]
+          with sync_playwright() as p:
+              try:
+                  br=p.chromium.launch(channel='chrome',headless=False,args=['--no-sandbox','--disable-blink-features=AutomationControlled'])
+              except Exception:
+                  br=p.chromium.launch(headless=False,args=['--no-sandbox','--disable-blink-features=AutomationControlled'])
+              ctx=br.new_context(user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',locale='zh-CN',viewport={'width':1366,'height':900})
+              ctx.add_init_script("Object.defineProperty(navigator,'webdriver',{get:()=>undefined})")
+              pg=ctx.new_page()
+              pg.goto(B+'/',wait_until='domcontentloaded',timeout=90000)
+              for w in range(20):
+                  pg.wait_for_timeout(3000)
+                  if 'Altare' in pg.title(): break
+              cookies=ctx.cookies()
+              print('cookie 数量:', len(cookies), '| 标题:', pg.title(), flush=True)
+              jar={c['name']:c['value'] for c in cookies}
+              print('有 cf_clearance:', 'cf_clearance' in jar, flush=True)
+              br.close()
+
+          for acc in accs:
+              em=acc['em']; pw=acc['pw']
+              rec={'em':em,'pw':pw,'status':'?'}
+              try:
+                  s=cr.Session(impersonate='chrome')
+                  for k,v in jar.items():
+                      s.cookies.set(k,v,domain='console.altare.gg')
+                  s.headers.update({'Origin':B,'Referer':B+'/login','Accept':'application/json, text/plain, */*','User-Agent':'Mozilla/5.0'})
+                  r=s.post(B+'/api/auth/login', json={'identifier':em,'password':pw}, timeout=30)
+                  rec['login_code']=r.status_code
+                  try: d=r.json()
+                  except Exception:
+                      rec['status']='LOGIN_HTML'; rec['body']=r.text[:100]; print(json.dumps(rec,ensure_ascii=False),flush=True); out.append(rec); continue
+                  tk=d.get('token')
+                  if not tk:
+                      ch=d.get('challenge') or {}
+                      rec['method']=ch.get('method'); rec['reason']=ch.get('reason')
+                      if ch.get('id'):
+                          c=kv(em)
+                          rec['code']=c
+                          if c:
+                              r2=s.post(B+'/api/auth/login/challenge', json={'challengeId':ch['id'],'code':c}, timeout=30)
+                              if r2.status_code in (200,201):
+                                  tk=r2.json().get('token')
+                              else:
+                                  rec['status']='CHAL_FAIL:'+r2.text[:80]
+                  if not tk:
+                      rec.setdefault('status','NO_TOKEN'); print(json.dumps(rec,ensure_ascii=False),flush=True); out.append(rec); continue
+                  h={'Authorization':'Bearer '+tk,'Origin':B,'Referer':B+'/','Accept':'application/json'}
+                  me=s.get(B+'/api/user/me', headers=h, timeout=25)
+                  if me.status_code==200:
+                      try: rec['userId']=((me.json().get('user')) or {}).get('id')
+                      except Exception: pass
+                  tt=s.get(B+'/api/tenants', headers=h, timeout=25)
+                  if tt.status_code==200:
+                      try:
+                          items=tt.json().get('items') or []
+                          if items: rec['teamId']=items[0].get('id')
+                      except Exception: pass
+                  r3=s.post(B+'/api/auth/2fa/totp/setup', headers=h, json={}, timeout=30)
+                  rec['setup']=r3.status_code
+                  if r3.status_code not in (200,201):
+                      rec['status']='SETUP_'+str(r3.status_code); rec['sb']=r3.text[:120]
+                  else:
+                      dj=r3.json()
+                      sec=(dj.get('secret') or dj.get('totpSecret') or '')
+                      rec['totp']=sec.replace(' ','').upper()
+                      rec['otpauth']=dj.get('otpauth') or dj.get('uri') or ''
+                      code=totp(rec['totp'])
+                      r4=s.post(B+'/api/auth/2fa/totp/enable', headers=h, json={'code':code}, timeout=30)
+                      rec['enable']=r4.status_code
+                      if r4.status_code not in (200,201):
+                          rec['status']='ENABLE_'+str(r4.status_code); rec['eb']=r4.text[:120]
+                      else:
+                          r5=s.post(B+'/api/auth/2fa/recovery/regenerate', headers=h, json={}, timeout=30)
+                          rec['recovery']=r5.status_code
+                          if r5.status_code in (200,201):
+                              rj=r5.json()
+                              rec['recoveryCodes']=rj.get('codes') or rj.get('recoveryCodes') or []
+                          rec['status']='TOTP_ON'
+              except Exception as e:
+                  rec['status']='ERR'; rec['err']=str(e)[:120]
+              print(json.dumps(rec,ensure_ascii=False),flush=True)
+              out.append(rec)
+              time.sleep(3)
+          print('===RESULT===')
+          print(json.dumps(out,ensure_ascii=False,indent=1))
+          open('totp_out.json','w').write(json.dumps(out,ensure_ascii=False,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: totp-out3, path: totp_out.json}
