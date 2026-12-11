@@ -1,0 +1,70 @@
+name: hf-bulk
+
+on:
+  workflow_dispatch:
+    inputs:
+      count:
+        default: '2'
+
+jobs:
+  r:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install -q playwright
+          python -m playwright install --with-deps chromium
+      - name: go
+        env:
+          COUNT: ${{ github.event.inputs.count || '2' }}
+        run: |
+          python3 - <<'PY'
+          import os, time, random, string, json
+          from playwright.sync_api import sync_playwright
+          N=int(os.environ.get('COUNT','2'))
+          def attempt(em,pw):
+              with sync_playwright() as p:
+                  b=p.chromium.launch(headless=True,args=['--no-sandbox','--disable-blink-features=AutomationControlled'])
+                  ctx=b.new_context(user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',locale='en-US',viewport={'width':1366,'height':900})
+                  pg=ctx.new_page()
+                  pg.goto('https://huggingface.co/join',wait_until='domcontentloaded',timeout=90000)
+                  pg.wait_for_timeout(8000)
+                  title=pg.title(); body=pg.inner_text('body')[:200].replace('\n',' ')
+                  fields=[e.get_attribute('name') for e in pg.query_selector_all('input') if e.get_attribute('name')]
+                  filled=False
+                  try:
+                      if pg.query_selector('input[name="email"]'):
+                          pg.fill('input[name="email"]',em)
+                          pg.fill('input[name="password"]',pw)
+                          pg.wait_for_timeout(500)
+                          btn=pg.query_selector('button[type="submit"]') or pg.query_selector('button:has-text("Next")') or pg.query_selector('button:has-text("Create")')
+                          if btn: btn.click()
+                          filled=True
+                          pg.wait_for_timeout(12000)
+                  except Exception as e:
+                      body+=' | fillErr:'+str(e)[:80]
+                  url=pg.url; final=pg.inner_text('body')[:250].replace('\n',' ')
+                  b.close()
+                  return title,fields,filled,url,final
+          out=[]
+          for i in range(N):
+              em='hf'+str(int(time.time()))[-6:]+str(random.randint(10,99))+'@tiffanytang.icu'
+              pw='Hf2026!'+''.join(random.choices(string.ascii_letters,k=5))
+              try:
+                  title,fields,filled,url,final=attempt(em,pw)
+              except Exception as e:
+                  title,fields,filled,url,final='ERR',[],False,'',str(e)[:120]
+              print(f'[{i+1}] {em}',flush=True)
+              print(f'   标题={title[:50]} | 字段={fields} | 填了={filled}',flush=True)
+              print(f'   URL={url[:80]}',flush=True)
+              print(f'   页面={final[:150]}',flush=True)
+              out.append({'email':em,'password':pw,'url':url})
+              time.sleep(6)
+          open('hf.json','w').write(json.dumps(out,ensure_ascii=False,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: hf-accounts, path: hf.json}
