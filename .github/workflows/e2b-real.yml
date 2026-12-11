@@ -1,0 +1,49 @@
+name: e2b-real
+
+on:
+  workflow_dispatch:
+
+jobs:
+  r:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install -q playwright
+          python -m playwright install --with-deps chromium
+      - name: go
+        run: |
+          python3 - <<'PY'
+          import time
+          from playwright.sync_api import sync_playwright
+          TESTS=['2496278943@qq.com','2785904824@qq.com','tiffanytang2026@163.com','673238727@qq.com']
+          def attempt(em):
+              with sync_playwright() as p:
+                  b=p.chromium.launch(headless=True,args=['--no-sandbox','--disable-blink-features=AutomationControlled'])
+                  ctx=b.new_context(user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',locale='en-US',viewport={'width':1280,'height':900})
+                  pg=ctx.new_page()
+                  pg.goto('https://console.e2b.dev/registration',wait_until='domcontentloaded',timeout=60000)
+                  pg.wait_for_timeout(4000)
+                  try:
+                      pg.fill('input[name="traits.email"]',em,timeout=15000)
+                      pg.fill('input[name="traits.name"]','Yg User')
+                      pg.fill('input[name="password"]','E2b2026!real')
+                      pg.wait_for_timeout(700)
+                      pg.click('button:has-text("Sign up")')
+                      pg.wait_for_timeout(11000)
+                  except Exception as e:
+                      b.close(); return 'ERR',str(e)[:80]
+                  url=pg.url; body=pg.inner_text('body')
+                  b.close()
+                  if 'valid email' in body: return 'REJECT',url
+                  if 'verification' in url: return 'OK',url
+                  if 'already' in body.lower(): return 'EXISTS',url
+                  return 'OTHER',url+' '+body[:80].replace('\n',' ')
+          for em in TESTS:
+              st,dt=attempt(em)
+              print(f'{em:28} {st:7} {dt[:80]}',flush=True)
+              time.sleep(4)
+          PY
