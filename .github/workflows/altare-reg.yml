@@ -1,0 +1,127 @@
+name: altare-reg
+
+on:
+  workflow_dispatch:
+    inputs:
+      count: {default: '1'}
+  schedule:
+    - cron: '41 */3 * * *'
+
+jobs:
+  reg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.11'}
+      - run: |
+          pip install -q playwright requests
+          python -m playwright install --with-deps chromium
+      - name: go
+        env:
+          COUNT: ${{ github.event.inputs.count || '1' }}
+          CFT: ${{ secrets.CF_TOKEN }}
+          NS: ${{ secrets.CF_KV_NS }}
+          ACC: ${{ secrets.CF_ACC }}
+        run: |
+          python3 - <<'PY'
+          import os, time, re, json, random, string, urllib.parse, requests
+          from playwright.sync_api import sync_playwright
+          CFT=os.environ['CFT']
+          NS=os.environ['NS']
+          ACC=os.environ['ACC']
+          N=int(os.environ.get('COUNT','1'))
+          B='https://console.altare.gg'
+          def kv(em):
+              k=urllib.parse.quote('code:'+em,safe='')
+              try:
+                  r=requests.get(f'https://api.cloudflare.com/client/v4/accounts/{ACC}/storage/kv/namespaces/{NS}/values/{k}',
+                                 headers={'Authorization':'Bearer '+CFT},timeout=15)
+                  v=r.text.strip()
+                  return v if r.status_code==200 and v.isdigit() and len(v)==6 else None
+              except Exception: return None
+          L=string.ascii_lowercase
+          out=[]
+          for n in range(N):
+              un=''.join(random.choices(L,k=1))+''.join(random.choices(L+string.digits,k=9))
+              pw=''.join(random.choices(string.ascii_letters+string.digits+'!@#$',k=16))
+              em=un+'@tiffanytang.icu'
+              rec={'un':un,'em':em,'pw':pw,'status':'?'}
+              try:
+                  with sync_playwright() as p:
+                      b=p.chromium.launch(headless=True,args=['--no-sandbox','--disable-blink-features=AutomationControlled','--disable-dev-shm-usage'])
+                      ctx=b.new_context(user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                                        locale='zh-CN',viewport={'width':1366,'height':900},timezone_id='Asia/Shanghai')
+                      ctx.add_init_script("Object.defineProperty(navigator,'webdriver',{get:()=>undefined})")
+                      pg=ctx.new_page()
+                      posts=[]
+                      pg.on('response', lambda r: posts.append((r.status, r.url)) if '/api/auth/register' in r.url else None)
+                      # 1. 先过 CF：访问首页并等待
+                      pg.goto(B+'/', wait_until='domcontentloaded', timeout=90000)
+                      pg.wait_for_timeout(12000)
+                      t=pg.title()
+                      print(f'[{n+1}] 首页标题: {t}', flush=True)
+                      # 2. 进注册页
+                      pg.goto(B+'/register', wait_until='domcontentloaded', timeout=90000)
+                      pg.wait_for_timeout(9000)
+                      if not pg.query_selector('input[name="email"]'):
+                          rec['status']='NO_FORM'; rec['page']=pg.title()
+                          print(f'[{n+1}] 无表单 {pg.title()}', flush=True)
+                      else:
+                          pg.fill('input[name="email"]', em)
+                          pg.fill('input[name="username"]', un)
+                          pg.fill('input[name="password"]', pw)
+                          pg.fill('input[name="passwordConfirmation"]', pw)
+                          pg.wait_for_timeout(800)
+                          pg.click('button:has-text("Send verification")')
+                          pg.wait_for_timeout(10000)
+                          st=posts[-1][0] if posts else None
+                          rec['api']=st
+                          print(f'[{n+1}] 注册接口状态: {st}', flush=True)
+                          if st and st>=400:
+                              rec['status']=f'API_{st}'
+                          else:
+                              code=None
+                              for i in range(45):
+                                  code=kv(em)
+                                  if code: break
+                                  pg.wait_for_timeout(2000)
+                              rec['code']=code
+                              print(f'[{n+1}] 验证码: {code}', flush=True)
+                              if code:
+                                  ins=pg.eval_on_selector_all('input','e=>e.map(x=>({n:x.name,t:x.type,ml:x.maxLength}))')
+                                  print(f'   表单: {ins}', flush=True)
+                                  filled=False
+                                  for sel in ['input[name="code"]','input[autocomplete="one-time-code"]','input[inputmode="numeric"]']:
+                                      el=pg.query_selector(sel)
+                                      if el:
+                                          el.fill(code); filled=True; break
+                                  if not filled:
+                                      els=pg.query_selector_all('input[maxlength="1"]')
+                                      if els and len(els)>=6:
+                                          for i,el in enumerate(els[:6]): el.fill(code[i])
+                                          filled=True
+                                  print(f'   填入: {filled}', flush=True)
+                                  if filled:
+                                      pg.wait_for_timeout(800)
+                                      for tt in ['Verify','验证','Confirm','Submit','Create','创建','Continue']:
+                                          btn=pg.query_selector(f'button:has-text("{tt}")')
+                                          if btn: btn.click(); print(f'   点 {tt}', flush=True); break
+                                      pg.wait_for_timeout(14000)
+                                  rec['url']=pg.url
+                                  rec['body']=pg.inner_text('body')[:200].replace('\n',' ')
+                                  rec['status']='DONE'
+                      print(f'[{n+1}] {json.dumps(rec,ensure_ascii=False)[:300]}', flush=True)
+                      b.close()
+              except Exception as e:
+                  rec['status']='ERR'; rec['err']=str(e)[:150]
+                  print(f'[{n+1}] ERR {str(e)[:120]}', flush=True)
+              out.append(rec)
+              time.sleep(8)
+          print('===RESULT===')
+          print(json.dumps(out,ensure_ascii=False,indent=1))
+          open('altare_out.json','w').write(json.dumps(out,ensure_ascii=False,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: altare-out, path: altare_out.json}
