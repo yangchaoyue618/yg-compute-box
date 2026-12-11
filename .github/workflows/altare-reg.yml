@@ -63,8 +63,15 @@ jobs:
                       print(f'[{n+1}] 首页标题: {t}', flush=True)
                       # 2. 进注册页
                       pg.goto(B+'/register', wait_until='domcontentloaded', timeout=90000)
-                      pg.wait_for_timeout(9000)
-                      if not pg.query_selector('input[name="email"]'):
+                      got=False
+                      for w in range(30):
+                          pg.wait_for_timeout(3000)
+                          if pg.query_selector('input[name="email"]'):
+                              got=True; break
+                          if w in (3,8):
+                              print(f'   等待CF... 当前标题={pg.title()}', flush=True)
+                      print(f'   表单出现={got} 标题={pg.title()}', flush=True)
+                      if not got:
                           rec['status']='NO_FORM'; rec['page']=pg.title()
                           print(f'[{n+1}] 无表单 {pg.title()}', flush=True)
                       else:
