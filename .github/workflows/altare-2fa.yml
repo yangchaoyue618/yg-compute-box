@@ -1,0 +1,120 @@
+name: altare-2fa
+
+on:
+  workflow_dispatch:
+    inputs:
+      accounts:
+        description: 'JSON 数组 [{"em":"...","pw":"..."}]'
+        required: true
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.11'}
+      - run: pip install -q curl_cffi
+      - name: enable
+        env:
+          ACCS: ${{ github.event.inputs.accounts }}
+          CFT: ${{ secrets.CF_TOKEN }}
+          NS: ${{ secrets.CF_KV_NS }}
+          CFACC: ${{ secrets.CF_ACC }}
+        run: |
+          python3 - <<'PY'
+          import os, json, time, base64, hmac, hashlib, struct, urllib.parse
+          from curl_cffi import requests as cr
+          B='https://console.altare.gg'
+          CFT=os.environ['CFT']; NS=os.environ['NS']; A=os.environ['CFACC']
+          accs=json.loads(os.environ['ACCS'])
+
+          def totp(sec, off=0):
+              s2=sec.replace(' ','').upper()
+              k=base64.b32decode(s2+'='*((8-len(s2)%8)%8))
+              h=hmac.new(k,struct.pack('>Q',int(time.time())//30+off),hashlib.sha1).digest()
+              o=h[-1]&0x0f
+              return str((struct.unpack('>I',h[o:o+4])[0]&0x7fffffff)%1000000).zfill(6)
+
+          def kv(em, wait=60):
+              k=urllib.parse.quote('code:'+em,safe='')
+              t0=time.time()
+              while time.time()-t0<wait:
+                  try:
+                      r=cr.get(f'https://api.cloudflare.com/client/v4/accounts/{A}/storage/kv/namespaces/{NS}/values/{k}',
+                               headers={'Authorization':'Bearer '+CFT}, timeout=15)
+                      v=r.text.strip()
+                      if r.status_code==200 and v.isdigit() and len(v)==6: return v
+                  except Exception: pass
+                  time.sleep(3)
+              return None
+
+          def login(em, pw):
+              s=cr.Session(impersonate='chrome')
+              s.headers.update({'Origin':B,'Referer':B+'/','Accept':'application/json, text/plain, */*',
+                                'User-Agent':'Mozilla/5.0'})
+              r=s.post(B+'/api/auth/login', json={'identifier':em,'password':pw}, timeout=30)
+              d=r.json()
+              if d.get('token'): return s, d['token'], 'direct'
+              ch=d.get('challenge') or {}
+              if ch.get('id'):
+                  c=kv(em)
+                  if not c: return s, None, 'no_code'
+                  r2=s.post(B+'/api/auth/login/challenge', json={'challengeId':ch['id'],'code':c}, timeout=30)
+                  if r2.status_code in (200,201):
+                      return s, r2.json().get('token'), 'challenge'
+                  return s, None, 'chal_fail:'+r2.text[:60]
+              return s, None, 'no_token:'+str(d)[:80]
+
+          out=[]
+          for acc in accs:
+              em=acc['em']; pw=acc['pw']
+              rec={'em':em,'pw':pw,'status':'?'}
+              try:
+                  s,tk,how=login(em,pw)
+                  rec['login']=how
+                  if not tk:
+                      print(json.dumps(rec,ensure_ascii=False), flush=True); out.append(rec); continue
+                  h={'Authorization':'Bearer '+tk,'Origin':B,'Referer':B+'/','Accept':'application/json'}
+                  # userId / teamId
+                  me=s.get(B+'/api/user/me', headers=h, timeout=25)
+                  if me.status_code==200:
+                      u=(me.json().get('user') or {}); rec['userId']=u.get('id')
+                  tt=s.get(B+'/api/tenants', headers=h, timeout=25)
+                  if tt.status_code==200:
+                      items=tt.json().get('items') or []
+                      if items: rec['teamId']=items[0].get('id')
+                  # 启 TOTP
+                  r=s.post(B+'/api/auth/2fa/totp/setup', headers=h, json={}, timeout=30)
+                  rec['setup']=r.status_code
+                  if r.status_code not in (200,201):
+                      rec['status']='SETUP_'+str(r.status_code); rec['setup_body']=r.text[:150]
+                  else:
+                      d=r.json()
+                      sec=d.get('secret') or d.get('totpSecret') or ''
+                      rec['totp']=sec.replace(' ','').upper()
+                      rec['otpauth']=d.get('otpauth') or d.get('uri') or ''
+                      code=totp(rec['totp'])
+                      r2=s.post(B+'/api/auth/2fa/totp/enable', headers=h, json={'code':code}, timeout=30)
+                      rec['enable']=r2.status_code
+                      if r2.status_code not in (200,201):
+                          rec['status']='ENABLE_'+str(r2.status_code); rec['enable_body']=r2.text[:150]
+                      else:
+                          r3=s.post(B+'/api/auth/2fa/recovery/regenerate', headers=h, json={}, timeout=30)
+                          rec['recovery']=r3.status_code
+                          if r3.status_code in (200,201):
+                              dd=r3.json()
+                              rec['recoveryCodes']=dd.get('codes') or dd.get('recoveryCodes') or []
+                          rec['status']='TOTP_ON'
+              except Exception as e:
+                  rec['status']='ERR'; rec['err']=str(e)[:120]
+              print(json.dumps(rec,ensure_ascii=False), flush=True)
+              out.append(rec)
+              time.sleep(4)
+          print('===RESULT===')
+          print(json.dumps(out,ensure_ascii=False,indent=1))
+          open('totp_out.json','w').write(json.dumps(out,ensure_ascii=False,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: totp-out, path: totp_out.json}
