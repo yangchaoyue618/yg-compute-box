@@ -15,8 +15,10 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: '3.11'}
       - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb
           pip install -q playwright requests
-          python -m playwright install --with-deps chromium
+          python -m playwright install --with-deps chrome || python -m playwright install --with-deps chromium
       - name: go
         env:
           COUNT: ${{ github.event.inputs.count || '1' }}
@@ -24,7 +26,7 @@ jobs:
           NS: ${{ secrets.CF_KV_NS }}
           ACC: ${{ secrets.CF_ACC }}
         run: |
-          python3 - <<'PY'
+          xvfb-run -a --server-args="-screen 0 1366x900x24" python3 - <<'PY'
           import os, time, re, json, random, string, urllib.parse, requests
           from playwright.sync_api import sync_playwright
           CFT=os.environ['CFT']
@@ -49,7 +51,12 @@ jobs:
               rec={'un':un,'em':em,'pw':pw,'status':'?'}
               try:
                   with sync_playwright() as p:
-                      b=p.chromium.launch(headless=True,args=['--no-sandbox','--disable-blink-features=AutomationControlled','--disable-dev-shm-usage'])
+                      try:
+                          b=p.chromium.launch(channel='chrome',headless=False,args=['--no-sandbox','--disable-blink-features=AutomationControlled','--disable-dev-shm-usage','--start-maximized'])
+                          print('   用真Chrome有头模式', flush=True)
+                      except Exception as _e:
+                          b=p.chromium.launch(headless=False,args=['--no-sandbox','--disable-blink-features=AutomationControlled','--disable-dev-shm-usage'])
+                          print('   用chromium有头模式', flush=True)
                       ctx=b.new_context(user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
                                         locale='zh-CN',viewport={'width':1366,'height':900},timezone_id='Asia/Shanghai')
                       ctx.add_init_script("Object.defineProperty(navigator,'webdriver',{get:()=>undefined})")
