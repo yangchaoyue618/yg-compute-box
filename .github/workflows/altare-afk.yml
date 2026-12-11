@@ -1,0 +1,35 @@
+name: altare-afk
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+jobs:
+  afk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: AFK heartbeat + daily claim
+        env:
+          TK: ${{ secrets.ALTARE_TOKEN }}
+        run: |
+          TID=4ddfc40c-c3cd-4a5e-b090-e46bee5c2f4e
+          H1="Authorization: Bearer $TK"
+          H2="Content-Type: application/json"
+          UA="User-Agent: Mozilla/5.0"
+          echo "=== heartbeat ==="
+          curl -s -m 30 -X POST "https://console.altare.gg/api/tenants/$TID/rewards/afk/heartbeat" -H "$H1" -H "$H2" -H "$UA" -d '{}'
+          echo ""
+          echo "=== status ==="
+          S=$(curl -s -m 30 "https://console.altare.gg/api/tenants/$TID/rewards" -H "$H1" -H "$UA")
+          echo "$S"
+          CAN=$(echo "$S" | python3 -c "import sys,json;d=json.load(sys.stdin);print(d.get('daily',{}).get('canClaim'))" 2>/dev/null)
+          echo "canClaim=$CAN"
+          if [ "$CAN" = "True" ]; then
+            echo "=== claim daily ==="
+            curl -s -m 30 -X POST "https://console.altare.gg/api/tenants/$TID/rewards/claim" -H "$H1" -H "$H2" -H "$UA" -d '{}'
+            echo ""
+          fi
+          echo "=== wallet ==="
+          curl -s -m 30 "https://console.altare.gg/api/tenants/$TID/wallet" -H "$H1" -H "$UA"
