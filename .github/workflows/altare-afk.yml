@@ -8,7 +8,7 @@ on:
 jobs:
   afk:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 8
     steps:
       - uses: actions/setup-python@v5
         with:
@@ -34,42 +34,27 @@ jobs:
               'Accept': 'application/json, text/plain, */*',
               'Authorization': 'Bearer ' + TK,
           })
+          post = lambda p, b=None: s.post(B + p, json=b or {}, timeout=30)
+          get  = lambda p: s.get(B + p, timeout=30)
 
-          def post(p, body=None):
-              return s.post(B + p, json=body or {}, timeout=30)
-
-          def get(p):
-              return s.get(B + p, timeout=30)
-
-          print('=== heartbeat ===')
+          # 确保 AFK 会话开启
           r = post('/rewards/afk/heartbeat')
-          print(r.status_code, r.text[:200])
-
           if 'No active AFK' in r.text:
-              print('=== start ===')
-              r2 = post('/rewards/afk/start')
-              print(r2.status_code, r2.text[:200])
-              time.sleep(3)
-              print('=== heartbeat again ===')
-              r3 = post('/rewards/afk/heartbeat')
-              print(r3.status_code, r3.text[:200])
+              print('start:', post('/rewards/afk/start').text[:100])
 
-          print('=== status ===')
-          st = get('/rewards')
-          print(st.status_code, st.text[:400])
-          try:
-              d = st.json()
-              afk = d.get('afk', {})
-              daily = d.get('daily', {})
-              print('earned=', afk.get('earnedTodayCents'), '/', afk.get('dailyCapCents'))
-              if daily.get('canClaim'):
-                  print('=== claim ===')
-                  c = post('/rewards/claim')
-                  print(c.status_code, c.text[:200])
-          except Exception as e:
-              print('parse err', e)
+          # 3 次心跳，间隔 60 秒
+          for i in range(3):
+              hb = post('/rewards/afk/heartbeat')
+              st = get('/rewards')
+              try:
+                  d = st.json(); a = d.get('afk', {}); dl = d.get('daily', {})
+                  print(f'HB{i+1}: {hb.status_code} earned={a.get("earnedTodayCents")}/{a.get("dailyCapCents")}')
+                  if dl.get('canClaim'):
+                      print('claim:', post('/rewards/claim').text[:150])
+              except Exception as e:
+                  print('parse err', e)
+              if i < 2:
+                  time.sleep(60)
 
-          print('=== wallet ===')
-          w = get('/wallet')
-          print(w.status_code, w.text[:200])
+          print('wallet:', get('/wallet').text[:150])
           PY
