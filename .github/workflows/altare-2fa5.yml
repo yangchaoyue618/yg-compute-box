@@ -1,0 +1,152 @@
+name: altare-2fa5
+
+on:
+  workflow_dispatch:
+    inputs:
+      accounts: {description: 'JSON', required: true}
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.11'}
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb
+          pip install -q playwright requests
+          python -m playwright install --with-deps chrome || python -m playwright install --with-deps chromium
+      - name: run
+        env:
+          ACCS: ${{ github.event.inputs.accounts }}
+          CFT: ${{ secrets.CF_TOKEN }}
+          NS: ${{ secrets.CF_KV_NS }}
+          CFACC: ${{ secrets.CF_ACC }}
+        run: |
+          xvfb-run -a --server-args="-screen 0 1366x900x24" python3 - <<'PY'
+          import os, json, time, base64, hmac, hashlib, struct, urllib.parse, requests
+          from playwright.sync_api import sync_playwright
+          B='https://console.altare.gg'
+          CFT=os.environ['CFT']; NS=os.environ['NS']; A=os.environ['CFACC']
+          accs=json.loads(os.environ['ACCS'])
+          def totp(sec):
+              s2=sec.replace(' ','').upper()
+              k=base64.b32decode(s2+'='*((8-len(s2)%8)%8))
+              h=hmac.new(k,struct.pack('>Q',int(time.time())//30),hashlib.sha1).digest()
+              o=h[-1]&0x0f
+              return str((struct.unpack('>I',h[o:o+4])[0]&0x7fffffff)%1000000).zfill(6)
+          def kv(em, wait=90):
+              k=urllib.parse.quote('code:'+em,safe='')
+              t0=time.time()
+              while time.time()-t0<wait:
+                  try:
+                      r=requests.get(f'https://api.cloudflare.com/client/v4/accounts/{A}/storage/kv/namespaces/{NS}/values/{k}',
+                                     headers={'Authorization':'Bearer '+CFT},timeout=15)
+                      v=r.text.strip()
+                      if r.status_code==200 and v.isdigit() and len(v)==6: return v
+                  except Exception: pass
+                  time.sleep(3)
+              return None
+
+          out=[]
+          with sync_playwright() as p:
+              try:
+                  br=p.chromium.launch(channel='chrome',headless=False,args=['--no-sandbox','--disable-blink-features=AutomationControlled'])
+              except Exception:
+                  br=p.chromium.launch(headless=False,args=['--no-sandbox','--disable-blink-features=AutomationControlled'])
+              ctx=br.new_context(user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',locale='zh-CN',viewport={'width':1366,'height':900})
+              ctx.add_init_script("Object.defineProperty(navigator,'webdriver',{get:()=>undefined})")
+              pg=ctx.new_page()
+              pg.goto(B+'/',wait_until='domcontentloaded',timeout=90000)
+              for w in range(20):
+                  pg.wait_for_timeout(3000)
+                  if 'Altare' in pg.title(): break
+              print('首页OK 标题:', pg.title(), flush=True)
+
+              def fj(path, body=None, tok=None):
+                  hdr={'Content-Type':'application/json'}
+                  if tok: hdr['Authorization']='Bearer '+tok
+                  js = ("async (a)=>{ try{ const r=await fetch(a.path,{method:'POST',headers:a.hdr,body:JSON.stringify(a.body),credentials:'include'});"
+                        " const t=await r.text(); return r.status+'|'+t; }catch(e){ return 'ERR|'+e.message } }")
+                  return pg.evaluate(js, {'path':path,'body':body or {},'hdr':hdr})
+
+              for acc in accs:
+                  em=acc['em']; pw=acc['pw']
+                  rec={'em':em,'pw':pw,'status':'?'}
+                  try:
+                      # 先删 KV 旧码，避免读到注册时的陈旧验证码
+                      try:
+                          kk=urllib.parse.quote('code:'+em,safe='')
+                          requests.delete(f'https://api.cloudflare.com/client/v4/accounts/{A}/storage/kv/namespaces/{NS}/values/{kk}',
+                                          headers={'Authorization':'Bearer '+CFT},timeout=15)
+                      except Exception: pass
+                      time.sleep(1)
+                      r1=fj('/api/auth/login', {'identifier':em,'password':pw})
+                      sc,txt=r1.split('|',1)
+                      rec['login']=sc
+                      if not sc.startswith('2'):
+                          rec['status']='LOGIN_'+sc; rec['body']=txt[:100]
+                      else:
+                          d=json.loads(txt)
+                          tk=d.get('token')
+                          if not tk:
+                              ch=d.get('challenge') or {}
+                              rec['method']=ch.get('method'); rec['reason']=ch.get('reason')
+                              c=kv(em); rec['code']=c
+                              if c and ch.get('id'):
+                                  r2=fj('/api/auth/login/challenge',{'challengeId':ch['id'],'code':c})
+                                  sc2,txt2=r2.split('|',1)
+                                  if sc2.startswith('2'):
+                                      tk=json.loads(txt2).get('token')
+                                  else:
+                                      rec['status']='CHAL_'+sc2; rec['cbody']=txt2[:100]
+                          if tk:
+                              rec['token_len']=len(tk)
+                              me=fj2=None
+                              js_me="async(a)=>{try{const r=await fetch(a.p,{headers:{Authorization:'Bearer '+a.t},credentials:'include'});return (await r.text())}catch(e){return ''}}"
+                              mm=pg.evaluate(js_me,{'p':'/api/user/me','t':tk})
+                              try: rec['userId']=((json.loads(mm).get('user')) or {}).get('id')
+                              except Exception: pass
+                              mt=pg.evaluate(js_me,{'p':'/api/tenants','t':tk})
+                              try:
+                                  items=json.loads(mt).get('items') or []
+                                  if items: rec['teamId']=items[0].get('id')
+                              except Exception: pass
+                              r3=fj('/api/auth/2fa/totp/setup',{},tk)
+                              sc3,txt3=r3.split('|',1)
+                              rec['setup']=sc3
+                              if not sc3.startswith('2'):
+                                  rec.setdefault('status','SETUP_'+sc3); rec['sb']=txt3[:100]
+                              else:
+                                  dj=json.loads(txt3)
+                                  sec=(dj.get('secret') or dj.get('totpSecret') or '')
+                                  rec['totp']=sec.replace(' ','').upper()
+                                  rec['otpauth']=dj.get('otpauth') or dj.get('uri') or ''
+                                  code=totp(rec['totp'])
+                                  r4=fj('/api/auth/2fa/totp/enable',{'code':code},tk)
+                                  sc4,txt4=r4.split('|',1)
+                                  rec['enable']=sc4
+                                  if not sc4.startswith('2'):
+                                      rec['status']='ENABLE_'+sc4; rec['eb']=txt4[:120]
+                                  else:
+                                      r5=fj('/api/auth/2fa/recovery/regenerate',{},tk)
+                                      sc5,txt5=r5.split('|',1)
+                                      rec['recovery']=sc5
+                                      if sc5.startswith('2'):
+                                          rj=json.loads(txt5)
+                                          rec['recoveryCodes']=rj.get('codes') or rj.get('recoveryCodes') or []
+                                      rec['status']='TOTP_ON'
+                  except Exception as e:
+                      rec['status']='ERR'; rec['err']=str(e)[:120]
+                  print(json.dumps(rec,ensure_ascii=False),flush=True)
+                  out.append(rec)
+                  time.sleep(2)
+              br.close()
+          print('===RESULT===')
+          print(json.dumps(out,ensure_ascii=False,indent=1))
+          open('totp_out.json','w').write(json.dumps(out,ensure_ascii=False,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: totp-out4, path: totp_out.json}
