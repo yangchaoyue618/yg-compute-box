@@ -1,0 +1,112 @@
+name: silly-reg2
+
+on:
+  workflow_dispatch:
+    inputs:
+      count: {default: '1'}
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.11'}
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb
+          pip install -q playwright requests
+          python -m playwright install --with-deps chrome || python -m playwright install --with-deps chromium
+      - name: reg
+        env:
+          COUNT: ${{ github.event.inputs.count || '1' }}
+        run: |
+          xvfb-run -a --server-args="-screen 0 1366x1200x24" python3 - <<'PY'
+          import os, time, json, random, string
+          from playwright.sync_api import sync_playwright
+          N=int(os.environ.get('COUNT','1'))
+          out=[]
+          with sync_playwright() as p:
+              try:
+                  br=p.chromium.launch(channel='chrome',headless=False,args=['--no-sandbox','--disable-blink-features=AutomationControlled'])
+              except Exception:
+                  br=p.chromium.launch(headless=False,args=['--no-sandbox','--disable-blink-features=AutomationControlled'])
+              for i in range(N):
+                  ctx=br.new_context(user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',locale='zh-CN',viewport={'width':1366,'height':1200})
+                  ctx.add_init_script("Object.defineProperty(navigator,'webdriver',{get:()=>undefined})")
+                  pg=ctx.new_page()
+                  stamp=''.join(random.choices(string.digits,k=6))
+                  un='sd'+stamp; em='sd'+stamp+'@tiffanytang.icu'; pw='Silly2026!'+''.join(random.choices(string.ascii_letters,k=4))
+                  rec={'n':i+1,'un':un,'em':em,'pw':pw,'status':'?'}
+                  try:
+                      pg.goto('https://sillydev.co.uk/panel/auth/register',wait_until='domcontentloaded',timeout=90000)
+                      got=False
+                      for w in range(25):
+                          pg.wait_for_timeout(2000)
+                          if pg.query_selector('input[name="username"]'): got=True; break
+                      print(f'[{i+1}] 表单={got} 标题={pg.title()}',flush=True)
+                      if not got:
+                          rec['status']='NO_FORM'; rec['title']=pg.title()
+                      else:
+                          pg.fill('input[name="username"]',un)
+                          pg.fill('input[name="email"]',em)
+                          pg.fill('input[name="password"]',pw)
+                          pg.fill('input[name="passwordConfirmation"]',pw)
+                          pg.wait_for_timeout(500)
+                          print(f'   值:',pg.eval_on_selector_all('input','e=>e.map(x=>x.name+"="+x.value.length)'),flush=True)
+                          resp=[]
+                          pg.on('response', lambda r: resp.append((r.status,r.url)) if '/register' in r.url and r.request.method=='POST' else None)
+                          # 等 Turnstile 出 token（有头 Chrome 常能自动过）
+                          tok=''
+                          for w in range(30):
+                              pg.wait_for_timeout(2000)
+                              try:
+                                  tok=pg.eval_on_selector('input[name="cf-turnstile-response"]','e=>e.value') or ''
+                              except Exception:
+                                  tok=''
+                              if tok: print(f'   Turnstile 通过 ({len(tok)} 字节)',flush=True); break
+                          if not tok:
+                              print('   Turnstile 未通过，尝试点击验证框',flush=True)
+                              for fr in pg.frames:
+                                  try:
+                                      if 'challenges.cloudflare.com' in (fr.url or ''):
+                                          el=fr.query_selector('input[type=checkbox]') or fr.query_selector('label')
+                                          if el: el.click(); print('   点了 Turnstile 框',flush=True)
+                                  except Exception: pass
+                              for w in range(15):
+                                  pg.wait_for_timeout(2000)
+                                  try: tok=pg.eval_on_selector('input[name="cf-turnstile-response"]','e=>e.value') or ''
+                                  except Exception: tok=''
+                                  if tok: print(f'   Turnstile 后通过 ({len(tok)})',flush=True); break
+                          rec['turnstile']=len(tok)
+                          btn=pg.query_selector('button:has-text("Create Account")')
+                          if btn:
+                              btn.scroll_into_view_if_needed(); pg.wait_for_timeout(400)
+                              try:
+                                  btn.click(timeout=8000); print('   点击(元素)',flush=True)
+                              except Exception as e:
+                                  box=btn.bounding_box()
+                                  if box: pg.mouse.click(box['x']+box['width']/2, box['y']+box['height']/2); print('   点击(坐标)',flush=True)
+                          pg.wait_for_timeout(15000)
+                          rec['url']=pg.url
+                          rec['body']=pg.inner_text('body')[:220].replace('\n',' ')
+                          rec['resp']=resp[-3:]
+                          if '/panel' in pg.url and 'register' not in pg.url: rec['status']='OK'
+                          elif 'already' in rec['body'].lower(): rec['status']='EXISTS'
+                          elif 'error' in rec['body'].lower() or '验证' in rec['body']: rec['status']='ERR_PAGE'
+                          else: rec['status']='UNKNOWN'
+                      print(f'   → {json.dumps(rec,ensure_ascii=False)[:260]}',flush=True)
+                  except Exception as e:
+                      rec['status']='EXC'; rec['err']=str(e)[:120]
+                      print(f'   EXC {str(e)[:120]}',flush=True)
+                  out.append(rec)
+                  ctx.close()
+                  time.sleep(4)
+              br.close()
+          print('===RESULT===')
+          print(json.dumps(out,ensure_ascii=False,indent=1))
+          open('silly.json','w').write(json.dumps(out,ensure_ascii=False,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: silly, path: silly.json}
