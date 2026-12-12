@@ -1,0 +1,195 @@
+name: altare-reg-batch
+
+on:
+  workflow_dispatch:
+    inputs:
+      count:  {description: '注册几个', required: true, default: '8'}
+      start:  {description: '起始编号', required: true, default: '42'}
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.11'}
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb
+          pip install -q playwright requests
+          python -m playwright install --with-deps chrome || python -m playwright install --with-deps chromium
+      - name: run
+        env:
+          COUNT: ${{ github.event.inputs.count }}
+          START: ${{ github.event.inputs.start }}
+          CFT: ${{ secrets.CF_TOKEN }}
+          NS: ${{ secrets.CF_KV_NS }}
+          ACC: ${{ secrets.CF_ACC }}
+        run: |
+          xvfb-run -a --server-args="-screen 0 1366x900x24" python3 - <<'PY'
+          import os, time, json, base64, hmac, hashlib, struct, urllib.parse, random, string, requests
+          from playwright.sync_api import sync_playwright
+          B='https://console.altare.gg'
+          CFT=os.environ['CFT']; NS=os.environ['NS']; ACC=os.environ['ACC']
+          N=int(os.environ['COUNT']); START=int(os.environ['START'])
+          KVS=['code:inbox@tiffanytang.icu']
+          def kv_get(wait=300):
+              t0=time.time()
+              while time.time()-t0<wait:
+                  for kk in KVS:
+                      k=urllib.parse.quote(kk,safe='')
+                      try:
+                          r=requests.get(f'https://api.cloudflare.com/client/v4/accounts/{ACC}/storage/kv/namespaces/{NS}/values/{k}',
+                                         headers={'Authorization':'Bearer '+CFT},timeout=12)
+                          v=r.text.strip()
+                          if r.status_code==200 and v.isdigit() and len(v)==6: return v
+                      except Exception: pass
+                  time.sleep(4)
+              return None
+          def kv_del():
+              for kk in KVS:
+                  try:
+                      k=urllib.parse.quote(kk,safe='')
+                      requests.delete(f'https://api.cloudflare.com/client/v4/accounts/{ACC}/storage/kv/namespaces/{NS}/values/{k}',
+                                      headers={'Authorization':'Bearer '+CFT},timeout=12)
+                  except Exception: pass
+          def totp(sec):
+              s2=sec.replace(' ','').upper()
+              k=base64.b32decode(s2+'='*((8-len(s2)%8)%8))
+              h=hmac.new(k,struct.pack('>Q',int(time.time())//30),hashlib.sha1).digest()
+              o=h[-1]&0x0f
+              return str((struct.unpack('>I',h[o:o+4])[0]&0x7fffffff)%1000000).zfill(6)
+          results=[]
+          job=[START+i for i in range(N)]
+          job=[j for j in job if j not in (42,)]
+          job=[42]+[j for j in range(44,51)][:N-1] if START==42 else job
+          print('队列:', job, flush=True)
+          for idx in job:
+              num=''.join(random.choices(string.digits, k=10))
+              EM=f'{num}@workmail.bbroot.com'
+              UN=num
+              PW=''.join(random.choices(string.ascii_letters+string.digits+'!', k=14))+'Aa1!'
+              rec={'idx':idx,'un':UN,'em':EM,'pw':PW,'status':'?'}
+              print(f'\n===== [{idx}] {EM} =====', flush=True)
+              kv_del()
+              try:
+                  with sync_playwright() as p:
+                      try:
+                          b=p.chromium.launch(channel='chrome',headless=False,args=['--no-sandbox','--disable-blink-features=AutomationControlled','--disable-dev-shm-usage'])
+                      except Exception:
+                          b=p.chromium.launch(headless=False,args=['--no-sandbox','--disable-blink-features=AutomationControlled','--disable-dev-shm-usage'])
+                      ctx=b.new_context(user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                                        locale='zh-CN',viewport={'width':1366,'height':900},timezone_id='Asia/Shanghai')
+                      ctx.add_init_script("Object.defineProperty(navigator,'webdriver',{get:()=>undefined})")
+                      pg=ctx.new_page()
+                      posts=[]
+                      pg.on('response', lambda r: posts.append((r.status,r.url)) if '/api/auth/register' in r.url else None)
+                      pg.goto(B+'/', wait_until='domcontentloaded', timeout=90000)
+                      pg.wait_for_timeout(10000)
+                      pg.goto(B+'/register', wait_until='domcontentloaded', timeout=90000)
+                      ok=False
+                      for w in range(30):
+                          pg.wait_for_timeout(3000)
+                          if pg.query_selector('input[name="email"]'): ok=True; break
+                      if not ok:
+                          rec['status']='NO_FORM'; b.close(); results.append(rec); continue
+                      pg.fill('input[name="email"]', EM)
+                      pg.fill('input[name="username"]', UN)
+                      pg.fill('input[name="password"]', PW)
+                      pg.fill('input[name="passwordConfirmation"]', PW)
+                      pg.wait_for_timeout(800)
+                      pg.click('button:has-text("Send verification")')
+                      pg.wait_for_timeout(8000)
+                      rec['api']=posts[-1][0] if posts else None
+                      print('  注册接口:', rec.get('api'), flush=True)
+                      if rec.get('api') and rec['api']>=400:
+                          rec['status']=f"API_{rec['api']}"; b.close(); results.append(rec); continue
+                      code=kv_get(360)
+                      rec['code']=code
+                      print('  验证码:', code, flush=True)
+                      if not code:
+                          rec['status']='NO_CODE'; b.close(); results.append(rec); continue
+                      filled=False
+                      for sel in ['input[name="code"]','input[autocomplete="one-time-code"]','input[inputmode="numeric"]']:
+                          el=pg.query_selector(sel)
+                          if el: el.fill(code); filled=True; break
+                      if not filled:
+                          els=pg.query_selector_all('input[maxlength="1"]')
+                          if els and len(els)>=6:
+                              for i,el in enumerate(els[:6]): el.fill(code[i])
+                              filled=True
+                      print('  填码:', filled, flush=True)
+                      if filled:
+                          pg.wait_for_timeout(700)
+                          for tt in ['Verify','验证','Confirm','Submit','Create','Continue']:
+                              btn=pg.query_selector(f'button:has-text("{tt}")')
+                              if btn: btn.click(); print('  点', tt, flush=True); break
+                          pg.wait_for_timeout(16000)
+                      rec['url']=pg.url
+                      # 登录 + TOTP（同一次会话）
+                      kv_del(); time.sleep(1)
+                      def fj(path, body=None, tok=None):
+                          hdr={'Content-Type':'application/json'}
+                          if tok: hdr['Authorization']='Bearer '+tok
+                          js=("async (a)=>{ try{ const r=await fetch(a.path,{method:'POST',headers:a.hdr,body:JSON.stringify(a.body),credentials:'include'});"
+                              " const t=await r.text(); return r.status+'|'+t; }catch(e){ return 'ERR|'+e.message } }")
+                          return pg.evaluate(js, {'path':path,'body':body or {},'hdr':hdr})
+                      def fg(path, tok):
+                          js="async(a)=>{try{const r=await fetch(a.p,{headers:{Authorization:'Bearer '+a.t},credentials:'include'});return r.status+'|'+(await r.text())}catch(e){return 'ERR'}}"
+                          return pg.evaluate(js,{'p':path,'t':tok})
+                      r1=fj('/api/auth/login',{'identifier':EM,'password':PW})
+                      print('  login:', r1[:110], flush=True)
+                      sc,txt=r1.split('|',1)
+                      tk=None
+                      if sc.startswith('2'):
+                          dd=json.loads(txt); tk=dd.get('token')
+                          if not tk:
+                              ch=dd.get('challenge') or {}
+                              rec['chal']=ch.get('method')
+                              c2=kv_get(180)
+                              print('  chal code:', c2, flush=True)
+                              if c2 and ch.get('id'):
+                                  r2=fj('/api/auth/login/challenge',{'challengeId':ch['id'],'code':c2})
+                                  print('  chal:', r2[:90], flush=True)
+                                  if r2.split('|',1)[0].startswith('2'): tk=json.loads(r2.split('|',1)[1]).get('token')
+                      if not tk:
+                          rec['status']='LOGIN_FAIL'; b.close(); results.append(rec); print(json.dumps(rec,ensure_ascii=False),flush=True); continue
+                      rec['token']=tk
+                      mm=fg('/api/user/me', tk); mt=fg('/api/tenants', tk)
+                      try: rec['userId']=((json.loads(mm.split('|',1)[1]).get('user')) or {}).get('id')
+                      except Exception: pass
+                      try:
+                          it=json.loads(mt.split('|',1)[1]).get('items') or []
+                          if it: rec['teamId']=it[0].get('id')
+                      except Exception: pass
+                      r3=fj('/api/auth/2fa/totp/setup',{},tk)
+                      print('  setup:', r3.split('|',1)[0], flush=True)
+                      if r3.split('|',1)[0].startswith('2'):
+                          dj=json.loads(r3.split('|',1)[1])
+                          sec=(dj.get('secret') or dj.get('totpSecret') or '').replace(' ','').upper()
+                          rec['totp']=sec
+                          time.sleep(1)
+                          r4=fj('/api/auth/2fa/totp/enable',{'code':totp(sec)},tk)
+                          print('  enable:', r4.split('|',1)[0], flush=True)
+                          if r4.split('|',1)[0].startswith('2'):
+                              try: rec['recovery']=json.loads(r4.split('|',1)[1]).get('recoveryCodes')
+                              except Exception: pass
+                              rec['status']='ALL_OK'
+                          else: rec['status']='ENABLE_FAIL'
+                      else: rec['status']='SETUP_FAIL'
+                      go=fg('/api/go', tk)
+                      try: rec['go']=json.loads(go.split('|',1)[1]).get('limit')
+                      except Exception: pass
+                      b.close()
+              except Exception as e:
+                  rec['status']='ERR'; rec['err']=str(e)[:120]
+              print(f"  → [{idx}] {rec.get('status')}", flush=True)
+              results.append(rec)
+              open('batch.json','w').write(json.dumps(results,ensure_ascii=False,indent=1))
+              time.sleep(15)
+          print('===RESULT===', flush=True)
+          print(json.dumps(results, ensure_ascii=False, indent=1), flush=True)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: batch, path: batch.json}
