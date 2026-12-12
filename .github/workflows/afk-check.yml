@@ -1,0 +1,109 @@
+name: afk-check
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '*/10 * * * *'
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.11'}
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb
+          pip install -q playwright requests
+          python -m playwright install --with-deps chrome || python -m playwright install --with-deps chromium
+      - name: run
+        env:
+          ALTARE_TOKEN: ${{ secrets.ALTARE_TOKEN }}
+          CFT: ${{ secrets.CF_TOKEN }}
+          NS: ${{ secrets.CF_KV_NS }}
+          CFACC: ${{ secrets.CF_ACC }}
+        run: |
+          xvfb-run -a --server-args="-screen 0 1366x900x24" python3 - <<'PY'
+          import os, json, time, urllib.parse, requests
+          from playwright.sync_api import sync_playwright
+          B='https://console.altare.gg'
+          TID='4ddfc40c-c3cd-4a5e-b090-e46bee5c2f4e'
+          EM='2785904824@qq.com'; PW='Tiffanytang1314'
+          CFT=os.environ['CFT']; NS=os.environ['NS']; A=os.environ['CFACC']
+          def kv(em, wait=90):
+              k=urllib.parse.quote('code:'+em,safe='')
+              t0=time.time()
+              while time.time()-t0<wait:
+                  try:
+                      r=requests.get(f'https://api.cloudflare.com/client/v4/accounts/{A}/storage/kv/namespaces/{NS}/values/{k}',
+                                     headers={'Authorization':'Bearer '+CFT},timeout=15)
+                      v=r.text.strip()
+                      if r.status_code==200 and v.isdigit() and len(v)==6: return v
+                  except Exception: pass
+                  time.sleep(3)
+              return None
+          with sync_playwright() as p:
+              try:
+                  br=p.chromium.launch(channel='chrome',headless=False,args=['--no-sandbox','--disable-blink-features=AutomationControlled'])
+              except Exception:
+                  br=p.chromium.launch(headless=False,args=['--no-sandbox','--disable-blink-features=AutomationControlled'])
+              ctx=br.new_context(user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',locale='zh-CN',viewport={'width':1366,'height':900})
+              ctx.add_init_script("Object.defineProperty(navigator,'webdriver',{get:()=>undefined})")
+              pg=ctx.new_page()
+              pg.goto(B+'/',wait_until='domcontentloaded',timeout=90000)
+              for w in range(20):
+                  pg.wait_for_timeout(3000)
+                  if 'Altare' in pg.title(): break
+              print('首页:', pg.title(), flush=True)
+              def fj(path, body=None, tok=None, method='POST'):
+                  hdr={'Content-Type':'application/json'}
+                  if tok: hdr['Authorization']='Bearer '+tok
+                  js=("async(a)=>{try{const r=await fetch(a.p,{method:a.m,headers:a.h,body:a.m=='POST'?JSON.stringify(a.b):undefined,credentials:'include'});"
+                      "const t=await r.text();return r.status+'|'+t}catch(e){return 'ERR|'+e.message}}")
+                  return pg.evaluate(js,{'p':path,'b':body or {},'h':hdr,'m':method})
+              # 删除旧码
+              try:
+                  kk=urllib.parse.quote('code:'+EM,safe='')
+                  requests.delete(f'https://api.cloudflare.com/client/v4/accounts/{A}/storage/kv/namespaces/{NS}/values/{kk}',
+                                  headers={'Authorization':'Bearer '+CFT},timeout=15)
+              except Exception: pass
+              r=fj('/api/auth/login', {'identifier':EM,'password':PW})
+              sc,txt=r.split('|',1)
+              print('登录:', sc, txt[:140], flush=True)
+              tk=None
+              if sc.startswith('2'):
+                  d=json.loads(txt); tk=d.get('token')
+                  if not tk:
+                      ch=d.get('challenge') or {}
+                      print('  方式:', ch.get('method'), ch.get('reason'), flush=True)
+                      c=kv(EM); print('  验证码:', c, flush=True)
+                      if c and ch.get('id'):
+                          r2=fj('/api/auth/login/challenge',{'challengeId':ch['id'],'code':c})
+                          sc2,txt2=r2.split('|',1)
+                          print('  验证:', sc2, txt2[:120], flush=True)
+                          if sc2.startswith('2'): tk=json.loads(txt2).get('token')
+              if not tk:
+                  print('没登录成功', flush=True)
+              else:
+                  w_=fj(f'/api/tenants/{TID}/wallet', tok=tk, method='GET')
+                  print('钱包:', w_[:160], flush=True)
+                  rw=fj(f'/api/tenants/{TID}/rewards', tok=tk, method='GET')
+                  print('奖励:', rw[:500], flush=True)
+                  st=fj(f'/api/tenants/{TID}/rewards/afk/start', {}, tk)
+                  print('start:', st[:120], flush=True)
+                  hb=fj(f'/api/tenants/{TID}/rewards/afk/heartbeat', {}, tk)
+                  print('heartbeat:', hb[:120], flush=True)
+                  # 多打几次心跳
+                  for i in range(4):
+                      time.sleep(60)
+                      h=fj(f'/api/tenants/{TID}/rewards/afk/heartbeat', {}, tk)
+                      s2=fj(f'/api/tenants/{TID}/rewards', tok=tk, method='GET')
+                      try:
+                          a=json.loads(s2.split('|',1)[1]).get('afk',{})
+                          print(f'HB{i+1}: {h[:40]} earned={a.get("earnedTodayCents")}/{a.get("dailyCapCents")}', flush=True)
+                      except Exception: print(f'HB{i+1}:', h[:60], flush=True)
+                  w2=fj(f'/api/tenants/{TID}/wallet', tok=tk, method='GET')
+                  print('结束钱包:', w2[:160], flush=True)
+              br.close()
+          PY
