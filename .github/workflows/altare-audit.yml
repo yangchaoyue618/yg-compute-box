@@ -1,0 +1,118 @@
+name: altare-audit
+
+on:
+  workflow_dispatch:
+    inputs:
+      accounts: {description: 'JSON', required: true}
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.11'}
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb
+          pip install -q playwright requests
+          python -m playwright install --with-deps chrome || python -m playwright install --with-deps chromium
+      - name: audit
+        env:
+          ACCS: ${{ github.event.inputs.accounts }}
+          CFT: ${{ secrets.CF_TOKEN }}
+          NS: ${{ secrets.CF_KV_NS }}
+          CFACC: ${{ secrets.CF_ACC }}
+        run: |
+          xvfb-run -a --server-args="-screen 0 1366x900x24" python3 - <<'PY'
+          import os, json, time, base64, hmac, hashlib, struct, urllib.parse, requests
+          from playwright.sync_api import sync_playwright
+          B='https://console.altare.gg'
+          CFT=os.environ['CFT']; NS=os.environ['NS']; A=os.environ['CFACC']
+          accs=json.loads(os.environ['ACCS'])
+          def totp(sec):
+              s2=sec.replace(' ','').upper()
+              k=base64.b32decode(s2+'='*((8-len(s2)%8)%8))
+              h=hmac.new(k,struct.pack('>Q',int(time.time())//30),hashlib.sha1).digest()
+              o=h[-1]&0x0f
+              return str((struct.unpack('>I',h[o:o+4])[0]&0x7fffffff)%1000000).zfill(6)
+          def kv(em, wait=60):
+              k=urllib.parse.quote('code:'+em,safe='')
+              t0=time.time()
+              while time.time()-t0<wait:
+                  try:
+                      r=requests.get(f'https://api.cloudflare.com/client/v4/accounts/{A}/storage/kv/namespaces/{NS}/values/{k}',
+                                     headers={'Authorization':'Bearer '+CFT},timeout=12)
+                      v=r.text.strip()
+                      if r.status_code==200 and v.isdigit() and len(v)==6: return v
+                  except Exception: pass
+                  time.sleep(3)
+              return None
+          out=[]
+          with sync_playwright() as p:
+              try:
+                  br=p.chromium.launch(channel='chrome',headless=False,args=['--no-sandbox','--disable-blink-features=AutomationControlled'])
+              except Exception:
+                  br=p.chromium.launch(headless=False,args=['--no-sandbox','--disable-blink-features=AutomationControlled'])
+              ctx=br.new_context(user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',locale='zh-CN',viewport={'width':1366,'height':900})
+              ctx.add_init_script("Object.defineProperty(navigator,'webdriver',{get:()=>undefined})")
+              pg=ctx.new_page()
+              pg.goto(B+'/',wait_until='domcontentloaded',timeout=90000)
+              for w in range(20):
+                  pg.wait_for_timeout(3000)
+                  if 'Altare' in pg.title(): break
+              print('CF OK:', pg.title(), flush=True)
+              def fj(path, body=None, tok=None, method='POST'):
+                  hdr={'Content-Type':'application/json'}
+                  if tok: hdr['Authorization']='Bearer '+tok
+                  js=("async(a)=>{try{const r=await fetch(a.p,{method:a.m,headers:a.h,body:a.m=='POST'?JSON.stringify(a.b):undefined,credentials:'include'});"
+                      "const t=await r.text();return r.status+'|'+t}catch(e){return 'ERR|'+e.message}}")
+                  return pg.evaluate(js,{'p':path,'b':body or {},'h':hdr,'m':method})
+              for acc in accs:
+                  rec={'n':acc['n'],'em':acc['em']}
+                  try:
+                      r=fj('/api/auth/login', {'identifier':acc['em'],'password':acc['pw']})
+                      sc,txt=r.split('|',1)
+                      tk=None
+                      if sc.startswith('2'):
+                          d=json.loads(txt); tk=d.get('token')
+                          if not tk:
+                              ch=d.get('challenge') or {}
+                              meth=ch.get('method'); rec['meth']=meth
+                              c = totp(acc['totp']) if (meth=='totp' and acc.get('totp')) else (kv(acc['em']) if meth=='email' else None)
+                              if c and ch.get('id'):
+                                  r2=fj('/api/auth/login/challenge',{'challengeId':ch['id'],'code':c})
+                                  sc2,txt2=r2.split('|',1)
+                                  if sc2.startswith('2'): tk=json.loads(txt2).get('token')
+                                  else: rec['err']='chal '+sc2
+                      else:
+                          rec['err']='login '+sc
+                      if tk:
+                          tt=fj('/api/tenants', tok=tk, method='GET')
+                          items=[]
+                          try: items=json.loads(tt.split('|',1)[1]).get('items') or []
+                          except Exception: pass
+                          total=0; det=[]
+                          for it in items:
+                              sid=it.get('id')
+                              sv=fj(f'/api/tenants/{sid}/servers', tok=tk, method='GET')
+                              try: srvs=json.loads(sv.split('|',1)[1]).get('items') or []
+                              except Exception: srvs=[]
+                              total+=len(srvs)
+                              for x in srvs: det.append(x.get('name'))
+                          rec['teams']=len(items); rec['servers']=total; rec['names']=det[:5]
+                  except Exception as e:
+                      rec['err']=str(e)[:80]
+                  print(json.dumps(rec,ensure_ascii=False),flush=True)
+                  out.append(rec)
+              br.close()
+          print('===SUMMARY===')
+          tot=sum(x.get('servers',0) for x in out)
+          print(f'账号 {len(out)} | 机器总数 {tot}')
+          for x in out:
+              print(f"{x['n']:>2} {x['em'][:26]:<28} servers={x.get('servers','?')} teams={x.get('teams','?')} {x.get('err','')}")
+          open('audit.json','w').write(json.dumps(out,ensure_ascii=False,indent=1))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: audit, path: audit.json}
