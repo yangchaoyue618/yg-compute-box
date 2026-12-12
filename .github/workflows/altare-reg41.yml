@@ -35,23 +35,27 @@ jobs:
           EM=os.environ['EM']; UN=os.environ['UN']; PW=os.environ['PW']
           CFT=os.environ['CFT']; NS=os.environ['NS']; ACC=os.environ['ACC']
           def kv(em, wait=90):
-              k=urllib.parse.quote('code:'+em,safe='')
+              # 原地址 或 转发目标 inbox@ 都可能存
+              keys=['code:'+em, 'code:inbox@tiffanytang.icu', 'code:inbox@workmail.bbroot.com']
               t0=time.time()
               while time.time()-t0<wait:
-                  try:
-                      r=requests.get(f'https://api.cloudflare.com/client/v4/accounts/{ACC}/storage/kv/namespaces/{NS}/values/{k}',
-                                     headers={'Authorization':'Bearer '+CFT},timeout=15)
-                      v=r.text.strip()
-                      if r.status_code==200 and v.isdigit() and len(v)==6: return v
-                  except Exception: pass
+                  for kk in keys:
+                      k=urllib.parse.quote(kk,safe='')
+                      try:
+                          r=requests.get(f'https://api.cloudflare.com/client/v4/accounts/{ACC}/storage/kv/namespaces/{NS}/values/{k}',
+                                         headers={'Authorization':'Bearer '+CFT},timeout=12)
+                          v=r.text.strip()
+                          if r.status_code==200 and v.isdigit() and len(v)==6: return v
+                      except Exception: pass
                   time.sleep(3)
               return None
           def kvdel(em):
-              try:
-                  k=urllib.parse.quote('code:'+em,safe='')
-                  requests.delete(f'https://api.cloudflare.com/client/v4/accounts/{ACC}/storage/kv/namespaces/{NS}/values/{k}',
-                                  headers={'Authorization':'Bearer '+CFT},timeout=15)
-              except Exception: pass
+              for kk in ['code:'+em,'code:inbox@tiffanytang.icu','code:inbox@workmail.bbroot.com']:
+                  try:
+                      k=urllib.parse.quote(kk,safe='')
+                      requests.delete(f'https://api.cloudflare.com/client/v4/accounts/{ACC}/storage/kv/namespaces/{NS}/values/{k}',
+                                      headers={'Authorization':'Bearer '+CFT},timeout=15)
+                  except Exception: pass
           def totp(sec):
               s2=sec.replace(' ','').upper()
               k=base64.b32decode(s2+'='*((8-len(s2)%8)%8))
@@ -96,7 +100,7 @@ jobs:
                       rec['status']=f"API_{rec['api']}"
                   else:
                       code=None
-                      for i in range(50):
+                      for i in range(70):
                           code=kv(EM, wait=5)
                           if code: break
                           pg.wait_for_timeout(2000)
