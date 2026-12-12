@@ -1,0 +1,76 @@
+name: e2b-register
+
+on:
+  workflow_dispatch:
+    inputs:
+      email: {description: '邮箱', required: true}
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.11'}
+      - run: pip install -q playwright requests
+      - name: reg
+        env:
+          EM: ${{ github.event.inputs.email }}
+          CFT: ${{ secrets.CF_TOKEN }}
+          NS: ${{ secrets.CF_KV_NS }}
+          CFACC: ${{ secrets.CF_ACC }}
+        run: |
+          python3 - <<'PY'
+          import os, time, json, re, urllib.parse, requests
+          from playwright.sync_api import sync_playwright
+          EM=os.environ['EM']
+          CFT=os.environ['CFT']; NS=os.environ['NS']; A=os.environ['CFACC']
+          PW='E2b2026!' + EM.split('@')[0][-4:]
+          def kv(wait=120):
+              k=urllib.parse.quote('code:'+EM,safe='')
+              t0=time.time()
+              while time.time()-t0<wait:
+                  try:
+                      r=requests.get(f'https://api.cloudflare.com/client/v4/accounts/{A}/storage/kv/namespaces/{NS}/values/{k}',
+                                     headers={'Authorization':'Bearer '+CFT},timeout=12)
+                      v=r.text.strip()
+                      if r.status_code==200 and v.isdigit() and len(v)==6: return v
+                  except Exception: pass
+                  time.sleep(4)
+              return None
+          with sync_playwright() as p:
+              b=p.chromium.launch(headless=True,args=['--no-sandbox','--disable-dev-shm-usage'])
+              ctx=b.new_context(user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',locale='en-US',viewport={'width':1366,'height':900})
+              pg=ctx.new_page()
+              pg.goto('https://console.e2b.dev/registration',wait_until='domcontentloaded',timeout=90000)
+              pg.wait_for_timeout(6000)
+              print('标题:', pg.title(), flush=True)
+              pg.fill('input[name="traits.email"]', EM)
+              pg.fill('input[name="traits.name"]', 'Yg User')
+              pg.fill('input[name="password"]', PW)
+              pg.wait_for_timeout(700)
+              pg.click('button:has-text("Sign up")')
+              pg.wait_for_timeout(12000)
+              print('URL:', pg.url[:90], flush=True)
+              body=pg.inner_text('body')[:300].replace('\n',' ')
+              print('页面:', body, flush=True)
+              if 'verification' not in pg.url:
+                  print('=== 未进入验证页，注册被拒 ===', flush=True)
+              else:
+                  code=kv()
+                  print('验证码:', code, flush=True)
+                  if code:
+                      try:
+                          el=pg.query_selector('input[name="code"]') or pg.query_selector('input[autocomplete="one-time-code"]')
+                          if el: el.fill(code)
+                          for t in ['Continue','Verify']:
+                              btn=pg.query_selector(f'button:has-text("{t}")')
+                              if btn: btn.click(); break
+                          pg.wait_for_timeout(12000)
+                      except Exception as e:
+                          print('填码失败', str(e)[:80], flush=True)
+                      print('最终URL:', pg.url[:90], flush=True)
+                      print('最终页面:', pg.inner_text('body')[:300].replace('\n',' '), flush=True)
+                  print('===OK===', json.dumps({'em':EM,'pw':PW},ensure_ascii=False), flush=True)
+              b.close()
+          PY
