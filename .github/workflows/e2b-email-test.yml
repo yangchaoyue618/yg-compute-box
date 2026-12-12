@@ -1,0 +1,54 @@
+name: e2b-email-test
+
+on:
+  workflow_dispatch:
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.11'}
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb
+          pip install -q playwright
+          python -m playwright install --with-deps chrome || python -m playwright install --with-deps chromium
+      - name: test
+        run: |
+          xvfb-run -a --server-args="-screen 0 1366x900x24" python3 - <<'PY'
+          import time, random, string
+          from playwright.sync_api import sync_playwright
+          st=''.join(random.choices(string.digits,k=6))
+          tests=[
+            'rt'+st+'@qq.com',
+            'rt'+st+'@tiffanytang.icu',
+            'rt'+st+'@mail.tiffanytang.icu',
+            'rt'+st+'@ccwu.cc',
+          ]
+          with sync_playwright() as p:
+              try: br=p.chromium.launch(channel='chrome',headless=False,args=['--no-sandbox','--disable-blink-features=AutomationControlled'])
+              except Exception: br=p.chromium.launch(headless=False,args=['--no-sandbox','--disable-blink-features=AutomationControlled'])
+              for em in tests:
+                  ctx=br.new_context(user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',locale='en-US',viewport={'width':1366,'height':900})
+                  ctx.add_init_script("Object.defineProperty(navigator,'webdriver',{get:()=>undefined})")
+                  pg=ctx.new_page()
+                  try:
+                      pg.goto('https://console.e2b.dev/registration',wait_until='domcontentloaded',timeout=90000)
+                      pg.wait_for_timeout(6000)
+                      pg.fill('input[name="traits.email"]',em)
+                      pg.fill('input[name="traits.name"]','Yg User')
+                      pg.fill('input[name="password"]','E2b2026!test')
+                      pg.wait_for_timeout(600)
+                      pg.click('button:has-text("Sign up")')
+                      pg.wait_for_timeout(10000)
+                      body=pg.inner_text('body')
+                      ok='verification' in pg.url
+                      print(f'{em:36} {"PASS" if ok else "REJECT"} | {pg.url[:50]}',flush=True)
+                  except Exception as e:
+                      print(f'{em:36} ERR {str(e)[:80]}',flush=True)
+                  ctx.close()
+                  time.sleep(4)
+              br.close()
+          PY
