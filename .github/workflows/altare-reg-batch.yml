@@ -5,6 +5,7 @@ on:
     inputs:
       count:  {description: '注册几个', required: true, default: '8'}
       start:  {description: '起始编号', required: true, default: '42'}
+      gap:    {description: '账号间隔秒数', required: false, default: '1080'}
 
 jobs:
   go:
@@ -22,6 +23,7 @@ jobs:
         env:
           COUNT: ${{ github.event.inputs.count }}
           START: ${{ github.event.inputs.start }}
+          GAP: ${{ github.event.inputs.gap || '1080' }}
           CFT: ${{ secrets.CF_TOKEN }}
           NS: ${{ secrets.CF_KV_NS }}
           ACC: ${{ secrets.CF_ACC }}
@@ -61,8 +63,6 @@ jobs:
               return str((struct.unpack('>I',h[o:o+4])[0]&0x7fffffff)%1000000).zfill(6)
           results=[]
           job=[START+i for i in range(N)]
-          job=[j for j in job if j not in (42,)]
-          job=[42]+[j for j in range(44,51)][:N-1] if START==42 else job
           print('队列:', job, flush=True)
           for idx in job:
               num=''.join(random.choices(string.digits, k=10))
@@ -186,7 +186,7 @@ jobs:
               print(f"  → [{idx}] {rec.get('status')}", flush=True)
               results.append(rec)
               open('batch.json','w').write(json.dumps(results,ensure_ascii=False,indent=1))
-              time.sleep(15)
+              time.sleep(int(os.environ.get('GAP','1080')))
           print('===RESULT===', flush=True)
           print(json.dumps(results, ensure_ascii=False, indent=1), flush=True)
           PY
