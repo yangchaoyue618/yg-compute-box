@@ -34,22 +34,24 @@ jobs:
           B='https://console.altare.gg'
           EM=os.environ['EM']; UN=os.environ['UN']; PW=os.environ['PW']
           CFT=os.environ['CFT']; NS=os.environ['NS']; ACC=os.environ['ACC']
-          KVK='code:inbox@tiffanytang.icu'
+          # 多 key 轮询：原始地址 + inbox 转发地址
+          KEYS=['code:'+EM, 'code:inbox@tiffanytang.icu', 'code:inbox@workmail.bbroot.com']
           def kvdel():
-              try:
-                  requests.delete(f'https://api.cloudflare.com/client/v4/accounts/{ACC}/storage/kv/namespaces/{NS}/values/{urllib.parse.quote(KVK,safe="")}',
-                                  headers={'Authorization':'Bearer '+CFT},timeout=12)
-              except Exception: pass
+              for kk in KEYS:
+                  try:
+                      requests.delete(f'https://api.cloudflare.com/client/v4/accounts/{ACC}/storage/kv/namespaces/{NS}/values/{urllib.parse.quote(kk,safe="")}',
+                                      headers={'Authorization':'Bearer '+CFT},timeout=12)
+                  except Exception: pass
           def kv(wait=360):
-              k=urllib.parse.quote(KVK,safe='')
               t0=time.time()
               while time.time()-t0<wait:
-                  try:
-                      r=requests.get(f'https://api.cloudflare.com/client/v4/accounts/{ACC}/storage/kv/namespaces/{NS}/values/{k}',
-                                     headers={'Authorization':'Bearer '+CFT},timeout=12)
-                      v=r.text.strip()
-                      if r.status_code==200 and v.isdigit() and len(v)==6: return v
-                  except Exception: pass
+                  for kk in KEYS:
+                      try:
+                          r=requests.get(f'https://api.cloudflare.com/client/v4/accounts/{ACC}/storage/kv/namespaces/{NS}/values/{urllib.parse.quote(kk,safe="")}',
+                                         headers={'Authorization':'Bearer '+CFT},timeout=12)
+                          v=r.text.strip()
+                          if r.status_code==200 and v.isdigit() and len(v)==6: return v
+                      except Exception: pass
                   time.sleep(4)
               return None
           def totp(sec):
@@ -87,7 +89,7 @@ jobs:
                   pg.wait_for_timeout(700)
                   pg.click('button:has-text("Send verification")')
                   pg.wait_for_timeout(8000)
-                  code=kv(360)
+                  code=kv(420)
                   rec['code']=code
                   print('验证码:', code, flush=True)
                   if not code:
@@ -110,17 +112,13 @@ jobs:
                               if btn: btn.click(); print('点', tt, flush=True); break
                           pg.wait_for_timeout(15000)
                       print('URL:', pg.url, flush=True)
-                      # 关键：注册后直接用会话拿数据
                       def jsget(path):
                           js="async(a)=>{try{const r=await fetch(a.p,{credentials:'include'});return r.status+'|'+(await r.text())}catch(e){return 'ERR|'+e.message}}"
                           return pg.evaluate(js,{'p':path})
                       me=jsget('/api/user/me')
-                      print('me:', me[:200], flush=True)
-                      rec['me_raw']=me[:300]
-                      tn=jsget('/api/tenants')
-                      print('tenants:', tn[:200], flush=True)
-                      rec['tenants_raw']=tn[:300]
-                      rec['status']='REG_OK'
+                      print('me:', me[:250], flush=True)
+                      rec['me_raw']=me[:400]
+                      rec['status']='REG_DONE'
               b.close()
           print('===RESULT===', flush=True)
           print(json.dumps(rec, ensure_ascii=False, indent=1), flush=True)
