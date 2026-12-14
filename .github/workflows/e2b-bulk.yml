@@ -6,8 +6,6 @@ on:
       count:
         description: '每个格式试几次'
         default: '1'
-  schedule:
-    - cron: '17 */6 * * *'
 
 jobs:
   reg:
