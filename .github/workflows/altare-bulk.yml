@@ -7,8 +7,6 @@ on:
         default: '1'
       start_index:
         default: '32'
-  schedule:
-    - cron: '23 */4 * * *'
 
 jobs:
   reg:
