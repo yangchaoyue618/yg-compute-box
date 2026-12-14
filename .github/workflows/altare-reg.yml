@@ -4,8 +4,6 @@ on:
   workflow_dispatch:
     inputs:
       count: {default: '1'}
-  schedule:
-    - cron: '41 */3 * * *'
 
 jobs:
   reg:
